@@ -68,14 +68,14 @@ def test_installed_suite_gate_resolves_all_zero_argument_entry_points(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     versions = {
-        "emolpat": "0.2.0",
+        "emolpat": "0.4.4",
         "hemafrag-diagnostics": "1.2.1",
         "igh-merge": "0.2.0",
-        "archer-prosess": "0.1.0",
+        "archer-prosess": "0.2.0",
         "mpn-tolkning": "0.1.0",
         "molstat": "0.1.0",
         "molkey": "0.2.0",
-        "solide": "0.8.11",
+        "solide": "0.8.12rc3",
         "abl1-dragon": "0.6.2",
         "qiaxcel-fortynning": "0.2.0",
     }

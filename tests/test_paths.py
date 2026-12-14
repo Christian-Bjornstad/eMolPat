@@ -24,7 +24,7 @@ def test_user_paths_use_local_app_data() -> None:
 def test_user_paths_fall_back_to_user_profile() -> None:
     paths = UserPaths.from_environment({"USERPROFILE": r"C:\Users\operator"})
 
-    assert paths.root == Path(r"C:\Users\operator\AppData\Local\eMolPat")
+    assert paths.root == Path(r"C:\Users\operator") / "AppData" / "Local" / "eMolPat"
 
 
 def test_user_paths_require_a_windows_user_location() -> None:
