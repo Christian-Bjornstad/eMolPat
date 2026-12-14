@@ -46,19 +46,19 @@ def _release_file(root: Path, relative_path: str) -> Path:
     return candidate
 
 
-def _portal_wheel_version(relative_path: str) -> Version | None:
+def _package_wheel(relative_path: str) -> tuple[str, Version] | None:
     path = Path(relative_path)
-    if path.parent != Path("packages") or not path.name.startswith("emolpat-"):
+    if path.parent != Path("packages"):
         return None
     try:
-        _, version, _, _ = parse_wheel_filename(path.name)
+        distribution, version, _, _ = parse_wheel_filename(path.name)
     except InvalidWheelFilename:
         return None
-    return version
+    return distribution, version
 
 
 def verify_release(
-    root: Path, manifest: SuiteManifest, *, allow_older_portal_wheels: bool = False
+    root: Path, manifest: SuiteManifest, *, allow_older_package_wheels: bool = False
 ) -> VerificationReport:
     """Verify required structure and every manifest-declared file."""
     release_root = root.resolve()
@@ -111,17 +111,22 @@ def verify_release(
         if path.is_file() and path.name != "manifest.json"
     }
     unexpected = actual_paths - declared_paths
-    if allow_older_portal_wheels:
-        portal_versions = [
-            version for path in declared_paths
-            if (version := _portal_wheel_version(path)) is not None
-        ]
-        if len(portal_versions) == 1:
-            current = portal_versions[0]
-            unexpected = {
-                path for path in unexpected
-                if (version := _portal_wheel_version(path)) is None or version >= current
-            }
+    if allow_older_package_wheels:
+        declared_versions: dict[str, list[Version]] = {}
+        for path in declared_paths:
+            package = _package_wheel(path)
+            if package is not None:
+                distribution, version = package
+                declared_versions.setdefault(distribution, []).append(version)
+
+        for path in tuple(unexpected):
+            package = _package_wheel(path)
+            if package is None:
+                continue
+            distribution, version = package
+            current = declared_versions.get(distribution, [])
+            if len(current) == 1 and version < current[0]:
+                unexpected.remove(path)
     for relative_path in sorted(unexpected):
         issues.append(
             VerificationIssue(

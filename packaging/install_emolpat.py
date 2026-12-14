@@ -81,6 +81,8 @@ def main() -> int:
         )
         if not result.ok:
             print(f"eMolPat kunne ikke installeres (steg: {result.stage}).")
+            for detail in result.details:
+                print(detail)
             return 1
         print("eMolPat er installert og kontrollert for denne brukeren.")
         return 0

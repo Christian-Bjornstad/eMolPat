@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.4.4] - 2026-12-14
+
+- Update Solide, HemaFrag, IGH Merge and Archer-prosess from their current `main` branches.
+- Carry forward the HemaFrag FLT3 and Excel tracking fix from the previous ZIP.
+- Allow the installer to skip older component wheels left in the extraction folder and report preflight errors in detail.
+
 ## [1.4.3] - 2026-11-23
 
 - MolStat pathology updates start on the last archived arrival date. Initial

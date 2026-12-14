@@ -7,6 +7,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 from collections import deque
@@ -223,6 +224,18 @@ def assert_clean_pinned_checkouts(component_root: Path) -> list[Path]:
     return roots
 
 
+def _prepare_hemafrag_source(source: Path, staging: Path) -> Path:
+    """Build the pinned HemaFrag source with its existing FLT3 and Excel fixes."""
+    patch = PROJECT_ROOT / "release" / "patches" / "hemafrag-flt3-excel.patch"
+    archive = staging / "hemafrag.tar"
+    destination = staging / "hemafrag-source"
+    subprocess.run(("git", "archive", "--output", str(archive), "HEAD"), cwd=source, check=True)
+    with tarfile.open(archive) as tree:
+        tree.extractall(destination, filter="data")
+    subprocess.run(("git", "apply", str(patch)), cwd=destination, check=True)
+    return destination
+
+
 def _build_wheel(source: Path, destination: Path) -> None:
     subprocess.run(
         (
@@ -392,7 +405,10 @@ def build_suite(
         dependency_dir.mkdir()
         _build_wheel(PROJECT_ROOT, package_dir)
         validate_wheel_icons(next(package_dir.glob("emolpat-*.whl")))
+        hemafrag_source = component_root.resolve() / COMPONENT_DIRECTORIES["hemafrag"]
         for source in component_sources:
+            if source == hemafrag_source:
+                source = _prepare_hemafrag_source(source, staging)
             _build_wheel(source, package_dir)
         if len(list(package_dir.glob("*.whl"))) != len(APPROVED_DISTRIBUTIONS):
             raise RuntimeError("suite build must produce exactly ten package wheels")

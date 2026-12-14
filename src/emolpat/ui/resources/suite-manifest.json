@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "suite_version": "1.4.3",
+  "suite_version": "1.4.4",
   "python_requires": ">=3.14,<3.15",
   "modules": [
     {
@@ -31,7 +31,7 @@
       "id": "vpm-tolkning",
       "name": "VPM / HTS Tolkning",
       "distribution": "archer-prosess",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "import_name": "archer_processor",
       "entry_point": "archer_processor.__main__:main",
       "icon": "icons/vpm-tolkning.png",
@@ -91,7 +91,7 @@
       "id": "solide",
       "name": "Solide",
       "distribution": "solide",
-      "version": "0.8.11",
+      "version": "0.8.12rc3",
       "import_name": "solide",
       "entry_point": "solide.__main__:main",
       "icon": "icons/solide.png",

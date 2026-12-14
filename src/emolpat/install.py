@@ -212,19 +212,29 @@ def install_release(
     root = release_root.resolve()
     try:
         manifest = load_manifest(root / "manifest.json")
-        integrity = verify_release(root, manifest, allow_older_portal_wheels=True)
+        integrity = verify_release(root, manifest, allow_older_package_wheels=True)
         supported_python = Version(
             f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
         ) in SpecifierSet(manifest.python_requires)
-    except (OSError, ValueError, InvalidSpecifier):
-        return InstallResult(ok=False, stage="preflight")
-    if not integrity.ok or not supported_python:
-        return InstallResult(ok=False, stage="preflight")
+    except (OSError, ValueError, InvalidSpecifier) as exc:
+        return InstallResult(ok=False, stage="preflight", details=(str(exc),))
+    if not integrity.ok:
+        return InstallResult(
+            ok=False,
+            stage="preflight",
+            details=tuple(issue.message for issue in integrity.issues),
+        )
+    if not supported_python:
+        return InstallResult(
+            ok=False,
+            stage="preflight",
+            details=(f"Python {sys.version.split()[0]} støttes ikke. Krever {manifest.python_requires}.",),
+        )
 
     try:
         previous = read_install_record(paths.install_record)
-    except InstallRecordError:
-        return InstallResult(ok=False, stage="preflight")
+    except InstallRecordError as exc:
+        return InstallResult(ok=False, stage="preflight", details=(str(exc),))
     for command in build_pip_commands(root, manifest=manifest):
         report_progress(command.stage)
         code = runner(command)

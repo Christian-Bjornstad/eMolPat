@@ -1,0 +1,1248 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 7ddd7d0b157d4537228fd03470d587aaad7df9a8..9e8e93254d293cfda7a0ce541a9428b5d7fc4453 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,8 +2,15 @@
+ 
+ ## Unreleased
+ 
++- Fix FLT3 patient/QC completion failing with `APP_SETTINGS is not defined`.
++- Use captured FLT3 settings for operator, tracking destination and diagnostic
++  exports; support immutable settings snapshots in the shared profile resolver.
++- Automatically create separate Clonality/FLT3 tracking histories in the output
++  folder, with an explicit setting to disable tracking.
++- Add live Excel dashboard formulas, review follow-up, monthly trends and charts;
++  verify recalculation after source edits in desktop Excel when installed.
+ - Include configured operator in reports and tracking rows.
+-- Use a single optional tracking workbook per analysis, including archive runs;
++- Use a single tracking workbook per analysis, including archive runs;
+   remove secondary master publication and automatic yearly/monthly workbooks.
+ - Avoid new Excel table objects and synchronize existing table column metadata.
+ - Preserve distinct FLT3 assays when patient and well identifiers match.
+diff --git a/config.py b/config.py
+index 5177fd94f5bdbfc460119328b0f7ce4538eeedd4..8f69189cf3722d9ee2d1c931545cf1dd54e37bbf 100644
+--- a/config.py
++++ b/config.py
+@@ -102,8 +102,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
+                 "base_input_dir": str(Path.home()),
+                 "output_base": str(Path.home()),
+                 "tracking_excel_path": "",
+-                # Optional shared/master workbook. Blank disables global updates
+-                # until the operator selects a reachable file in Settings.
++                "tracking_excel_enabled": True,
++                # Retain legacy paths until the profile is saved in Settings.
+                 "global_tracking_excel_path": "",
+                 "run_date_filter": "latest",
+                 "aggregate_by_patient": True,
+@@ -145,6 +145,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
+                 "base_input_dir": str(Path.home()),
+                 "output_base": str(Path.home()),
+                 "tracking_excel_path": "",
++                "tracking_excel_enabled": True,
+                 "global_tracking_excel_path": "",
+                 "run_date_filter": "latest",
+                 "aggregate_by_patient": True,
+@@ -227,11 +228,11 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
+ # LOAD / SAVE
+ # ============================================================
+ 
+-def _deep_update(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
++def _deep_update(base: Dict[str, Any], override: Mapping[str, Any]) -> Dict[str, Any]:
+     """Recursively merge *override* into *base*."""
+     result = copy.deepcopy(base)
+     for k, v in override.items():
+-        if isinstance(v, dict) and isinstance(result.get(k), dict):
++        if isinstance(v, Mapping) and isinstance(result.get(k), dict):
+             result[k] = _deep_update(result[k], v)
+         else:
+             result[k] = v
+@@ -587,6 +588,8 @@ def _validate_settings(settings: Dict[str, Any]) -> None:
+             profile_batch["output_base"] = defaults["batch"]["output_base"]
+         if not isinstance(profile_batch.get("tracking_excel_path"), str):
+             profile_batch["tracking_excel_path"] = defaults["batch"].get("tracking_excel_path", "")
++        if analysis_id in {"clonality", "flt3"} and not isinstance(profile_batch.get("tracking_excel_enabled"), bool):
++            profile_batch["tracking_excel_enabled"] = True
+         if not isinstance(profile_batch.get("global_tracking_excel_path"), str):
+             profile_batch["global_tracking_excel_path"] = defaults["batch"].get("global_tracking_excel_path", "")
+         # Older settings shipped with a Mac-only T7 path. On Windows that path
+@@ -639,15 +642,15 @@ def _validate_settings(settings: Dict[str, Any]) -> None:
+             _normalize_general_pipeline_settings(profile_pipeline)
+ 
+ 
+-def get_analysis_settings(analysis_id: str | None = None, settings: Dict[str, Any] | None = None) -> Dict[str, Any]:
++def get_analysis_settings(analysis_id: str | None = None, settings: Mapping[str, Any] | None = None) -> Dict[str, Any]:
+     """Return the merged per-analysis settings profile."""
+-    settings = settings or APP_SETTINGS
++    settings = APP_SETTINGS if settings is None else settings
+     analysis_id = analysis_id or settings.get("active_analysis", "clonality")
+     analysis_defaults = DEFAULT_SETTINGS.get("analyses", {}).get(
+         analysis_id,
+         DEFAULT_SETTINGS["analyses"]["clonality"],
+     )
+-    stored = settings.setdefault("analyses", {}).get(analysis_id, {})
++    stored = settings.get("analyses", {}).get(analysis_id, {})
+     return _deep_update(analysis_defaults, stored)
+ 
+ 
+@@ -655,18 +658,28 @@ def resolve_analysis_excel_output_path(
+     analysis_id: str,
+     default_dir: Path,
+     default_filename: str,
+-    settings: Dict[str, Any] | None = None,
++    settings: Mapping[str, Any] | None = None,
+ ) -> Path | None:
+     """Resolve the configured Excel output path for an analysis.
+ 
+-    Blank tracking disables Excel output. Legacy master is used only if tracking is blank.
++    Clonality and FLT3 default to one history file in the profile's output folder.
++    Explicitly disabling tracking takes precedence over automatic and legacy paths.
+     A configured directory path uses ``default_filename`` inside that directory.
+     """
+     profile = get_analysis_settings(analysis_id, settings)
+     batch = profile.get("batch", {})
++    if not batch.get("tracking_excel_enabled", True):
++        return None
+     configured = str(batch.get("tracking_excel_path") or batch.get("global_tracking_excel_path") or "").strip()
+     if not configured:
+-        return None
++        filenames = {
++            "clonality": "HemaFrag_Clonality_All_Runs.xlsx",
++            "flt3": "HemaFrag_FLT3_All_Runs.xlsx",
++        }
++        if analysis_id not in filenames:
++            return None
++        output_base = Path(batch.get("output_base") or default_dir).expanduser()
++        return output_base / "Tracking" / filenames[analysis_id]
+ 
+     configured_path = Path(configured).expanduser()
+     if configured.endswith((os.sep, "/")):
+diff --git a/core/analyses/clonality/tracking_dashboard.py b/core/analyses/clonality/tracking_dashboard.py
+index 9a9ac3566c60499284faa3f319de97d39cd92183..aa9dd3aad92ae37cc6826c1bddbfd4951ccc7f0f 100644
+--- a/core/analyses/clonality/tracking_dashboard.py
++++ b/core/analyses/clonality/tracking_dashboard.py
+@@ -10,6 +10,7 @@ from openpyxl.chart.series import SeriesLabel
+ from openpyxl.formatting.rule import ColorScaleRule
+ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+ from openpyxl.utils import get_column_letter
++from core.tracking_dashboard_formulas import install_live_tracking_dashboard
+ 
+ 
+ HEADER_FILL = PatternFill("solid", fgColor="1F4E78")
+@@ -94,8 +95,9 @@ def refresh_clonality_tracking_dashboard(
+         _add_dashboard_charts(
+             dashboard,
+             assay_count=min(len(assay_summary), 12),
+-            pk_count=min(len(pk_summary), 12),
++            pk_count=min(len(pk_summary), 12) if pk_summary["MeanAbsDeltaBP"].notna().any() else 0,
+         )
++        install_live_tracking_dashboard(wb, analysis="clonality")
+         wb.save(excel_path)
+     finally:
+         wb.close()
+@@ -372,7 +374,7 @@ def _add_dashboard_charts(ws, *, assay_count: int, pk_count: int) -> None:
+         )
+         assay_chart.legend = None
+         assay_chart.series[0].tx = SeriesLabel(v="Files")
+-        ws.add_chart(assay_chart, "A35")
++        ws.add_chart(assay_chart, "A47")
+ 
+     if pk_count:
+         pk_chart = BarChart()
+@@ -394,7 +396,7 @@ def _add_dashboard_charts(ws, *, assay_count: int, pk_count: int) -> None:
+         )
+         pk_chart.legend = None
+         pk_chart.series[0].tx = SeriesLabel(v="Mean |delta bp|")
+-        ws.add_chart(pk_chart, "J35")
++        ws.add_chart(pk_chart, "J47")
+ 
+ 
+ def _remove_obsolete_columns(ws) -> None:
+diff --git a/core/analyses/flt3/pipeline/_legacy.py b/core/analyses/flt3/pipeline/_legacy.py
+index c5c9ff3fa9b0efeb4d69b3a3e3561a8eaaa5bb1e..9d029f300304b6c35fa1ccf1f04995a7a5831b61 100644
+--- a/core/analyses/flt3/pipeline/_legacy.py
++++ b/core/analyses/flt3/pipeline/_legacy.py
+@@ -11,7 +11,8 @@ import time
+ import numpy as np
+ import pandas as pd
+ 
+-from config import resolve_analysis_excel_output_path
++from config import APP_SETTINGS, resolve_analysis_excel_output_path
++from core.run_context import RunContext
+ from fraggler.fraggler import (
+     FsaFile,
+     calculate_best_combination_of_size_standard_peaks,
+@@ -7203,11 +7204,14 @@ def run_pipeline(
+     tracking_excel_path: Path | None = None,
+     update_tracking_workbook: bool = True,
+     progress_callback=None,
++    *,
++    run_context: RunContext | None = None,
+ ) -> list[dict] | None:
+     """
+     Kjor FLT3-pipeline pa alle .fsa-filer i fsa_dir.
+     """
+     pipeline_started = time.perf_counter()
++    settings = run_context.settings_snapshot if run_context is not None else APP_SETTINGS
+     fsa_dir, assay_dir = normalize_pipeline_paths(fsa_dir, base_outdir, assay_folder_name)
+ 
+     scan_started = time.perf_counter()
+@@ -7314,11 +7318,11 @@ def run_pipeline(
+ 
+     from core.report_identity import operator_name
+     for entry in entries:
+-        entry.setdefault("operator", operator_name())
++        entry.setdefault("operator", operator_name(settings=settings))
+ 
+     output_started = time.perf_counter()
+     _calculate_ratios(entries)
+-    if APP_SETTINGS.get("engine", {}).get("export_diagnostic_csv", False):
++    if settings.get("engine", {}).get("export_diagnostic_csv", False):
+         generate_flt3_peak_report(entries, assay_dir)
+         generate_flt3_bp_validation_report(entries, assay_dir)
+     output_seconds = time.perf_counter() - output_started
+@@ -7326,6 +7330,7 @@ def run_pipeline(
+         "flt3",
+         assay_dir,
+         FLT3_QC_TRENDS_FILENAME,
++        settings,
+     )
+     tracking_started = time.perf_counter()
+     if update_tracking_workbook:
+diff --git a/core/analyses/flt3/tracking_dashboard.py b/core/analyses/flt3/tracking_dashboard.py
+index 765b3fab3971d42663f8d730afd1a831ae417d13..7263fd711904a03f1395d76b98b8a45bea4ca1ea 100644
+--- a/core/analyses/flt3/tracking_dashboard.py
++++ b/core/analyses/flt3/tracking_dashboard.py
+@@ -11,6 +11,7 @@ from openpyxl.formatting.rule import CellIsRule
+ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+ from openpyxl.utils import get_column_letter
+ from openpyxl.worksheet.datavalidation import DataValidation
++from core.tracking_dashboard_formulas import install_live_tracking_dashboard
+ 
+ 
+ HEADER_FILL = PatternFill("solid", fgColor="174A5B")
+@@ -122,6 +123,7 @@ def refresh_flt3_tracking_dashboard(excel_path: Path) -> None:
+                 dashboard,
+                 assay_count=min(len(assay_summary), 12),
+             )
++            install_live_tracking_dashboard(wb, analysis="flt3")
+ 
+         wb.save(excel_path)
+     finally:
+@@ -644,13 +646,16 @@ def _add_review_validation(ws) -> None:
+     column = headers.get("ReviewStatus")
+     if not column:
+         return
++    validation_end = max(ws.max_row + 5000, 5000)
++    target = f"{get_column_letter(column)}2:{get_column_letter(column)}{validation_end}"
++    for validation in ws.data_validations.dataValidation:
++        if validation.type == "list" and validation.formula1 == '"Not reviewed,Reviewed,Follow-up"':
++            validation.sqref = target
++            return
+     validation = DataValidation(
+         type="list",
+         formula1='"Not reviewed,Reviewed,Follow-up"',
+         allow_blank=True,
+     )
+     ws.add_data_validation(validation)
+-    validation_end = max(ws.max_row + 5000, 5000)
+-    validation.add(
+-        f"{get_column_letter(column)}2:{get_column_letter(column)}{validation_end}"
+-    )
++    validation.add(target)
+diff --git a/core/pipeline.py b/core/pipeline.py
+index fb99722d4d723426bb7b4bd8132fb9395179f6b7..229cabc346a03c57e8a76f4e435a7288499c6cc1 100644
+--- a/core/pipeline.py
++++ b/core/pipeline.py
+@@ -39,7 +39,7 @@ def run_pipeline(
+     )
+     context_kwargs = (
+         {"run_context": run_context}
+-        if run_context is not None and run_context.analysis_id in {"general", "clonality"}
++        if run_context is not None and run_context.analysis_id in {"general", "clonality", "flt3"}
+         else {}
+     )
+     return mod.run_pipeline(
+diff --git a/core/tracking_dashboard_formulas.py b/core/tracking_dashboard_formulas.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..f9edf9db037e1dc32a24c8bf05d0fbff945018e3
+--- /dev/null
++++ b/core/tracking_dashboard_formulas.py
+@@ -0,0 +1,373 @@
++"""Excel formulas shared by the two persistent tracking dashboards.
++
++Runs is the authoritative source. Helper formulas live beside each record, so
++sorting the ledger and editing its QC/review fields update the dashboard in Excel.
++The app rebuilds categories and extends formulas after every publication.
++"""
++from __future__ import annotations
++
++from datetime import date, datetime
++
++from openpyxl.chart import LineChart, Reference
++from openpyxl.chart.axis import DateAxis
++from openpyxl.chart.series import SeriesLabel
++from openpyxl.chart.text import RichText
++from openpyxl.drawing.text import CharacterProperties, Font as DrawingFont, Paragraph, ParagraphProperties
++from openpyxl.formatting.rule import CellIsRule, FormulaRule
++from openpyxl.styles import Alignment, Font, PatternFill
++from openpyxl.utils import get_column_letter
++from openpyxl.worksheet.datavalidation import DataValidation
++from openpyxl.workbook.properties import CalcProperties
++
++from core.tracking_workbook_io import _refresh_table
++
++
++def _headers(ws):
++    return {str(cell.value): cell.column for cell in ws[1] if cell.value}
++
++
++def _column(ws, header):
++    headers = _headers(ws)
++    if header not in headers:
++        ws.cell(1, ws.max_column + 1, header)
++        headers = _headers(ws)
++    return get_column_letter(headers[header])
++
++
++def _range(ws, header):
++    col = _column(ws, header)
++    # The app rebuilds these bounds after every append; avoid scanning a million
++    # rows per metric in large historical workbooks.
++    return f"'{ws.title}'!${col}$2:${col}${max(ws.max_row, 2)}"
++
++
++def _count(ws, *criteria):
++    args = ",".join(f"{_range(ws, header)},{value}" for header, value in criteria)
++    return f"COUNTIFS({args})"
++
++
++def _average(ws, header, *criteria):
++    args = ",".join(f"{_range(ws, key)},{value}" for key, value in criteria)
++    return f'IFERROR(AVERAGEIFS({_range(ws, header)},{args}),"")'
++
++
++def _install_run_helpers(ws, *, flt3):
++    for header in ("ReviewStatus", "TrackingNote"):
++        _column(ws, header)
++    # Build every source reference before capturing helper-column positions.
++    source_names = (
++        "File", "Assay", "SampleKind", "Control", "SourceRunDir", "RunCode",
++        "RunDate", "LadderQC", "LadderFitStrategy",
++        "LadderExpectedStepCount", "LadderFittedStepCount",
++        "LadderLinearR2", "LadderR2", "ReviewStatus",
++    )
++    if flt3:
++        source_names += ("PeakQC", "PositiveCall", "Interpretation")
++    source = {name: _column(ws, name) for name in source_names}
++    names = (
++        "Assay", "Run", "Patient", "Control", "Accepted", "Review", "Manual",
++        "Positive", "Partial", "R2", "Date", "Month", "OpenReview",
++        "FirstRun", "FirstAssay",
++    )
++    helpers = {name: _column(ws, f"Dashboard{name}") for name in names}
++    for row in range(2, ws.max_row + 1):
++        ref = {name: f"${col}{row}" for name, col in source.items()}
++        h = {name: f"${col}{row}" for name, col in helpers.items()}
++        ladder = f'LOWER(TRIM({ref["LadderQC"]}))'
++        strategy = f'LOWER(TRIM({ref["LadderFitStrategy"]}))'
++        accepted = f'OR({ladder}="ok",{ladder}="manual_adjustment")'
++        review = f'AND({ref["LadderQC"]}<>"",NOT({accepted}))'
++        if flt3:
++            peak = f'LOWER(TRIM({ref["PeakQC"]}))'
++            review = (f'OR({review},AND({ref["PeakQC"]}<>"",{peak}<>"ok",'
++                      f'{peak}<>"negative_control",{peak}<>"not_evaluated_ladder_only"))')
++        expressions = {
++            "Assay": f'IF({ref["Assay"]}="","Unknown",{ref["Assay"]})',
++            "Run": (f'IF({ref["SourceRunDir"]}<>"",{ref["SourceRunDir"]},'
++                    f'IF({ref["RunCode"]}<>"",{ref["RunCode"]},'
++                    f'IF({ref["RunDate"]}<>"",{ref["RunDate"]},{ref["File"]})))'),
++            "Patient": f'--(LOWER(TRIM({ref["SampleKind"]}))="patient")',
++            "Control": f'--OR(LOWER(TRIM({ref["SampleKind"]}))="control",{ref["Control"]}<>"")',
++            "Accepted": f'--{accepted}',
++            "Review": f'--{review}',
++            "Manual": (f'--OR({ladder}="manual_adjustment",{ladder}="manual_partial_reviewed",'
++                       f'{strategy}="manual_adjustment",{strategy}="manual_partial")'),
++            "Positive": ((f'--OR({ref["PositiveCall"]}=TRUE,LOWER({ref["PositiveCall"]}&"")="true",'
++                          f'LEFT(LOWER({ref["Interpretation"]}),8)="positiv ")') if flt3 else "0"),
++            "Partial": (f'--AND(ISNUMBER({ref["LadderExpectedStepCount"]}),'
++                        f'{ref["LadderExpectedStepCount"]}>0,ISNUMBER({ref["LadderFittedStepCount"]}),'
++                        f'{ref["LadderFittedStepCount"]}<{ref["LadderExpectedStepCount"]})'),
++            "R2": (f'IF(ISNUMBER({ref["LadderLinearR2"]}),{ref["LadderLinearR2"]},'
++                   f'IF(ISNUMBER({ref["LadderR2"]}),{ref["LadderR2"]},""))'),
++            "Date": (f'IF({ref["RunDate"]}="","",IF(ISNUMBER({ref["RunDate"]}),{ref["RunDate"]},'
++                     f'IFERROR(DATE(VALUE(LEFT({ref["RunDate"]},4)),VALUE(MID({ref["RunDate"]},6,2)),'
++                     f'VALUE(MID({ref["RunDate"]},9,2))),"")))'),
++            "Month": f'IF({h["Date"]}="","",TEXT({h["Date"]},"yyyy-mm"))',
++            "OpenReview": f'{h["Review"]}*--(LOWER(TRIM({ref["ReviewStatus"]}))<>"reviewed")',
++            "FirstRun": f'--(COUNTIF(${helpers["Run"]}$2:{h["Run"]},{h["Run"]})=1)',
++            "FirstAssay": f'--(COUNTIF(${helpers["Assay"]}$2:{h["Assay"]},{h["Assay"]})=1)',
++        }
++        for name, expression in expressions.items():
++            ws[f"{helpers[name]}{row}"] = f'=IF({ref["File"]}="","",{expression})'
++    for col in helpers.values():
++        ws.column_dimensions[col].hidden = True
++    # Own only this exact list validation; keep operator-defined validations.
++    formula = '"Not reviewed,Reviewed,Follow-up"'
++    for validation in list(ws.data_validations.dataValidation):
++        if validation.type == "list" and validation.formula1 == formula:
++            ws.data_validations.dataValidation.remove(validation)
++    validation = DataValidation(type="list", formula1=formula, allow_blank=True)
++    validation.errorTitle = "Choose a review status"
++    validation.error = "Use Not reviewed, Reviewed, or Follow-up."
++    validation.showErrorMessage = True
++    ws.add_data_validation(validation)
++    validation.add(f'{source["ReviewStatus"]}2:{source["ReviewStatus"]}1048576')
++    _refresh_table(ws)
++
++
++def _install_peak_helpers(ws):
++    delta = _column(ws, "DeltaBP")
++    absolute = _column(ws, "AbsDeltaBP")
++    for row in range(2, ws.max_row + 1):
++        ws[f"{absolute}{row}"] = f'=IF(ISNUMBER({delta}{row}),ABS({delta}{row}),"")'
++        ws[f"{absolute}{row}"].number_format = "0.00"
++    _refresh_table(ws)
++
++
++def _live_status_styles(ws):
++    headers = _headers(ws)
++    for header, accepted in (
++        ("LadderQC", ("ok", "manual_adjustment")),
++        ("PeakQC", ("ok", "negative_control", "not_evaluated_ladder_only")),
++        ("ReviewStatus", ("reviewed",)),
++    ):
++        if header not in headers or ws.max_row < 2:
++            continue
++        col = get_column_letter(headers[header])
++        reference = f"${col}2"
++        passed = "OR(" + ",".join(f'LOWER(TRIM({reference}))="{value}"' for value in accepted) + ")"
++        formulas = [f'AND({reference}<>"",{passed})', f'AND({reference}<>"",NOT({passed}))']
++        for group in ws.conditional_formatting:
++            rules = ws.conditional_formatting[group]
++            rules[:] = [rule for rule in rules if rule.formula not in [[formula] for formula in formulas]]
++        for row in range(2, ws.max_row + 1):
++            ws.cell(row, headers[header]).fill = PatternFill(fill_type=None)
++        for formula, color in zip(formulas, ("E2F0D9", "FFF2CC")):
++            ws.conditional_formatting.add(
++                f"{col}2:{col}{ws.max_row}",
++                FormulaRule(formula=[formula], fill=PatternFill("solid", fgColor="FF" + color, bgColor="FF" + color)),
++            )
++    for header in ("ReviewStatus", "TrackingNote"):
++        if header in headers:
++            ws.cell(1, headers[header]).fill = PatternFill("solid", fgColor="8A641B")
++
++
++def _monthly_trends(dashboard, runs, *, start_row):
++    headers = _headers(runs)
++    dates = []
++    for row in runs.iter_rows(min_row=2, max_col=headers["RunDate"], values_only=True):
++        value = row[headers["RunDate"] - 1]
++        try:
++            dates.append(value if isinstance(value, date) else date.fromisoformat(str(value)[:10]))
++        except (TypeError, ValueError):
++            pass
++    latest = max(dates) if dates else date.today()
++    latest_month = latest.year * 12 + latest.month - 1
++    dashboard.cell(start_row, 1, "Monthly trends").font = Font(size=13, bold=True)
++    labels = ["Month", "Injections", "Patient", "Control", "QC review", "Accepted rate"]
++    for col, label in enumerate(labels, 1):
++        cell = dashboard.cell(start_row + 1, col, label)
++        cell.font = Font(color="FFFFFF", bold=True)
++        cell.fill = PatternFill("solid", fgColor="174A5B")
++    for offset, month in enumerate(range(latest_month - 11, latest_month + 1), start_row + 2):
++        year, zero_month = divmod(month, 12)
++        dashboard.cell(offset, 1, datetime(year, zero_month + 1, 1)).number_format = "mmm yyyy"
++        criterion = (("DashboardMonth", f'TEXT($A{offset},"yyyy-mm")'),)
++        dashboard.cell(offset, 2, f'={_count(runs, *criterion)}')
++        for col, name in ((3, "Patient"), (4, "Control"), (5, "Review")):
++            dashboard.cell(offset, col, f'={_count(runs, *criterion, (f"Dashboard{name}", "1"))}')
++        dashboard.cell(offset, 6, f'=IF(B{offset}=0,"",{_count(runs, *criterion, ("DashboardAccepted", "1"))}/B{offset})')
++        dashboard.cell(offset, 6).number_format = "0.0%"
++    chart = LineChart()
++    chart.title = "Monthly volume and QC review"
++    chart.y_axis.title = "Injections"
++    chart.style = 13
++    chart.height, chart.width = 8, 16
++    chart.add_data(Reference(dashboard, min_col=2, max_col=5, min_row=start_row + 1, max_row=start_row + 13), titles_from_data=True)
++    chart.set_categories(Reference(dashboard, min_col=1, min_row=start_row + 2, max_row=start_row + 13))
++    chart.x_axis = DateAxis(axId=10, crossAx=100)
++    chart.x_axis.number_format = "mmm yy"
++    chart.x_axis.majorTimeUnit = "months"
++    chart.legend.position = "b"
++    for series, label, color in zip(chart.series, labels[1:5], ("174A5B", "4F81BD", "70AD8F", "C0504D")):
++        series.tx = SeriesLabel(v=label)
++        series.smooth = False
++        series.graphicalProperties.line.solidFill = color
++    dashboard.add_chart(chart, f"J{start_row}")
++
++
++def _finish_dashboard_layout(dashboard, runs, *, flt3):
++    assay_end = 16
++    while dashboard.cell(assay_end + 1, 1).value and assay_end < 36:
++        assay_end += 1
++    content_end = max(assay_end, 19)
++    header_rows = [9 if flt3 else 8, 16]
++    if flt3:
++        # Compact the control section below the actual assay list.
++        control_end = 32
++        while dashboard.cell(control_end + 1, 1).value and control_end < 45:
++            control_end += 1
++        target = max(23, assay_end + 3)
++        dashboard.move_range(f"A31:I{control_end}", rows=target - 31, translate=True)
++        header_rows.append(target + 1)
++        content_end = max(content_end, control_end + target - 31)
++    else:
++        pk_end = 8
++        while dashboard.cell(pk_end + 1, 10).value and pk_end < 20:
++            pk_end += 1
++        content_end = max(content_end, pk_end)
++    chart_row = content_end + 3
++    for index, chart in enumerate(dashboard._charts):
++        chart.anchor = f'{"A" if index == 0 else "J"}{chart_row}'
++    if not flt3 and len(dashboard._charts) < 2:
++        dashboard.cell(chart_row, 10, "No measured PK marker deviations").font = Font(color="52666D", italic=True)
++    monthly_row = chart_row + 17
++    _monthly_trends(dashboard, runs, start_row=monthly_row)
++    for chart in dashboard._charts:
++        for axis in (chart.x_axis, chart.y_axis):
++            axis.delete = False
++            axis.tickLblPos = "nextTo"
++            # Excel can otherwise inherit invisible tick-label text from the
++            # local chart theme even though alternative renderers show labels.
++            axis.txPr = RichText(p=[Paragraph(
++                pPr=ParagraphProperties(defRPr=CharacterProperties(
++                    latin=DrawingFont(typeface="Calibri"), sz=1000, solidFill="334155",
++                )),
++                endParaRPr=CharacterProperties(lang="en-US"),
++            )])
++    header_rows.append(monthly_row + 1)
++    labels = {
++        "RunDate": "Run date", "ReviewRequired": "QC review", "ManualAdjusted": "Manual adjusted",
++        "PatientInjections": "Patients", "ControlInjections": "Controls", "PositiveCalls": "Positive calls",
++        "MeanLadderR2": "Mean ladder R²", "PatientFiles": "Patients", "ControlFiles": "Controls",
++        "ReviewFiles": "QC review", "AvgR2": "Mean R²", "PartialFits": "Partial fits",
++        "ReviewRate": "QC review rate", "MarkerRows": "Markers", "MeanAbsDeltaBP": "Mean |delta| (bp)",
++        "MaxAbsDeltaBP": "Max |delta| (bp)", "Over2bp": "Over 2 bp", "AvgHeight": "Mean height (RFU)",
++        "MeanWTBP": "Mean WT (bp)", "MeanMutantBP": "Mean mutant (bp)", "MeanRatio": "Mean ratio",
++    }
++    for row in header_rows:
++        dashboard.row_dimensions[row].height = 34
++        for cell in dashboard[row]:
++            if cell.value:
++                cell.value = labels.get(cell.value, cell.value)
++                cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
++    metric_row = 6 if flt3 else 5
++    dashboard.row_dimensions[metric_row].height = 30
++    dashboard.cell(metric_row, 8).font = Font(size=12, bold=True, color="174A5B")
++    dashboard.column_dimensions["H"].width = 20
++    dashboard.print_area = f"A1:Q{monthly_row + 18}"
++
++
++def install_live_tracking_dashboard(workbook, *, analysis):
++    """Replace generated dashboard snapshots with references to the live ledger."""
++    flt3 = analysis == "flt3"
++    runs, peaks, dashboard = (workbook[name] for name in ("Runs", "PK_Peaks", "Dashboard"))
++    _install_run_helpers(runs, flt3=flt3)
++    _install_peak_helpers(peaks)
++    total = _count(runs, ("File", '"<>"'))
++    summed = lambda name: f'SUM({_range(runs, "Dashboard" + name)})'
++    latest = f'IF(COUNT({_range(runs, "DashboardDate")})=0,"",MAX({_range(runs, "DashboardDate")}))'
++    metrics = (
++        [total, summed("FirstRun"), summed("Patient"), summed("Control"), summed("Review"), summed("Manual"), summed("Positive"), latest]
++        if flt3 else
++        [total, summed("FirstAssay"), summed("Review"), summed("Manual"), f'IFERROR({summed("Accepted")}/{total},0)',
++         _count(peaks, ("Kind", '"sample"'), ("Assay", '"<>SL"'), ("File", '"<>"')), summed("Partial"), latest]
++    )
++    metric_row = 6 if flt3 else 5
++    for col, expression in enumerate(metrics, 1):
++        dashboard.cell(metric_row, col, "=" + expression)
++        dashboard.cell(metric_row, col).font = Font(size=18, bold=True, color="174A5B")
++        dashboard.cell(metric_row - 1, col).alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
++    dashboard.cell(metric_row, 8).number_format = "dd.mm.yyyy"
++    dashboard.row_dimensions[metric_row - 1].height = 34
++    dashboard.row_dimensions[metric_row].height = 30
++    dashboard["J4" if not flt3 else "J5"] = "Awaiting review"
++    dashboard["J5" if not flt3 else "J6"] = "=" + summed("OpenReview")
++    dashboard["J5" if not flt3 else "J6"].font = Font(size=18, bold=True, color="A3472B")
++    if not flt3:
++        dashboard.merge_cells("A3:Q3")
++    dashboard["A3"] = "Live formulas use Runs. Edit ReviewStatus / TrackingNote there. The app updates history after each run."
++    dashboard["A3"].font = Font(size=10, color="52666D")
++    dashboard["A3"].alignment = Alignment(horizontal="left")
++    dashboard.sheet_properties.tabColor = "174A5B"
++    dashboard.sheet_view.zoomScale = 80
++    for name in ("Runs", "Patient_Runs", "Control_Runs", "PK_Peaks"):
++        workbook[name].sheet_view.showGridLines = False
++        _live_status_styles(workbook[name])
++    # Assay summary: labels are rebuilt by the app; values remain live in Excel.
++    for row in range(17, 37):
++        if not dashboard.cell(row, 1).value:
++            break
++        criteria = (("DashboardAssay", f"$A{row}"),)
++        expressions = [_count(runs, *criteria)]
++        expressions += [_count(runs, *criteria, ("Dashboard" + name, "1")) for name in ("Patient", "Control", "Review", "Manual")]
++        if flt3:
++            expressions += [_count(runs, *criteria, ("DashboardPositive", "1")), _average(runs, "LadderR2", *criteria)]
++        else:
++            expressions += [_average(runs, "DashboardR2", *criteria), _count(runs, *criteria, ("DashboardPartial", "1")), f'IFERROR(E{row}/B{row},0)']
++        for col, expression in enumerate(expressions, 2):
++            dashboard.cell(row, col, "=" + expression)
++    if flt3:
++        for row in range(10, 20):
++            if not dashboard.cell(row, 11).value:
++                break
++            criteria = (("DashboardRun", f"$K{row}"), ("RunDate", f"$J{row}"))
++            for col, name in ((12, None), (13, "Patient"), (14, "Control"), (15, "Review"), (16, "Manual")):
++                extra = (("Dashboard" + name, "1"),) if name else ()
++                dashboard.cell(row, col, "=" + _count(runs, *criteria, *extra))
++        for row in range(32, 46):
++            if dashboard.cell(row, 1).value != "Control":
++                continue
++            for data_row in range(row + 1, 46):
++                if not dashboard.cell(data_row, 1).value:
++                    break
++                criteria = (("Control", f"$A{data_row}"), ("DashboardAssay", f"$B{data_row}"))
++                expressions = [_count(runs, *criteria)]
++                expressions += [_count(runs, *criteria, ("Dashboard" + name, "1")) for name in ("Review", "Manual", "Positive")]
++                expressions += [_average(runs, name, *criteria) for name in ("WT_BP", "MutantMain_BP", "Ratio")]
++                for col, expression in enumerate(expressions, 3):
++                    dashboard.cell(data_row, col, "=" + expression)
++            break
++    else:
++        for row, scope in ((9, None), (10, "Patient"), (11, "Control")):
++            criteria = (("Dashboard" + scope, "1"),) if scope else (("File", '"<>"'),)
++            expressions = [_count(runs, *criteria)]
++            expressions += [_count(runs, *criteria, ("Dashboard" + name, "1")) for name in ("Accepted", "Review", "Manual")]
++            expressions += [f'IFERROR(C{row}/B{row},0)', _average(runs, "DashboardR2", *criteria), _count(runs, *criteria, ("DashboardPartial", "1"))]
++            for col, expression in enumerate(expressions, 2):
++                dashboard.cell(row, col, "=" + expression)
++        for row in range(9, 21):
++            if not dashboard.cell(row, 10).value:
++                break
++            criteria = (("Assay", f"$J{row}"), ("Kind", '"sample"'))
++            abs_range = _range(peaks, "AbsDeltaBP")
++            assay_range, kind_range = _range(peaks, "Assay"), _range(peaks, "Kind")
++            measured = f'SUMPRODUCT(--({assay_range}=$J{row}),--({kind_range}="sample"),--ISNUMBER({abs_range}))'
++            expressions = [
++                _count(peaks, *criteria), _average(peaks, "AbsDeltaBP", *criteria),
++                f'IF({measured}=0,"",_xlfn.MAXIFS({abs_range},{assay_range},$J{row},{kind_range},"sample"))',
++                _count(peaks, *criteria, ("AbsDeltaBP", '">2"')), _average(peaks, "Height", *criteria),
++            ]
++            for col, expression in enumerate(expressions, 11):
++                dashboard.cell(row, col, "=" + expression)
++    dashboard.conditional_formatting.add(
++        f'{"E" if flt3 else "C"}{metric_row}',
++        CellIsRule(operator="greaterThan", formula=["0"], fill=PatternFill("solid", fgColor="FCE4D6")),
++    )
++    _finish_dashboard_layout(dashboard, runs, flt3=flt3)
++    dashboard.print_options.horizontalCentered = True
++    dashboard.sheet_properties.pageSetUpPr.fitToPage = True
++    dashboard.page_setup.orientation = "landscape"
++    dashboard.page_setup.paperSize = dashboard.PAPERSIZE_A3
++    dashboard.page_setup.fitToWidth, dashboard.page_setup.fitToHeight = 1, 0
++    workbook.calculation = CalcProperties(calcMode="auto", fullCalcOnLoad=True, forceFullCalc=True)
+diff --git a/docs/usage.md b/docs/usage.md
+index e871c167be94221e2c8f1ecf08ed6ac89d8ee3a9..b2ec990321b69f25ea8fa6f1afec7cb6a75d298f 100644
+--- a/docs/usage.md
++++ b/docs/usage.md
+@@ -3,9 +3,35 @@
+ ## First use
+ 
+ Choose the assay workflow and configure input and output folders in Settings.
+-Set **Tracking Excel File** for each assay workflow to the single workbook you
+-want to maintain. A blank field disables Excel output. Old master settings are
+-used only when no tracking path exists; saving Settings migrates that path.
++Excel tracking is enabled automatically for Clonality and FLT3. With **Tracking
++Excel File** blank, the app creates one workbook per analysis under the profile's
++**Default Output Folder**:
++
++- `Tracking/HemaFrag_Clonality_All_Runs.xlsx`
++- `Tracking/HemaFrag_FLT3_All_Runs.xlsx`
++
++Patient runs, QC runs, archive runs and reviewed reruns update the same file.
++Choose an existing workbook to keep using its history, or enter a new path.
++Old master paths remain supported and migrate when Settings is saved. Uncheck
++**Update Excel automatically after runs** to disable tracking explicitly.
++Changing the output folder changes the automatic destination; select an explicit
++tracking path if the history must remain in a fixed shared location.
++
++The **Dashboard** contains live Excel formulas for volumes, QC review, manual
++adjustments, accepted fits, assay/control summaries and the latest twelve months.
++Clonality includes marker deviation summaries; FLT3 includes positive calls and
++control ratios. Missing numerical measurements remain blank. These are summaries
++of stored analysis results, not a new clinical interpretation.
++
++**Runs** is the dashboard's source. Edit **ReviewStatus** and **TrackingNote**
++there. Marking a row **Reviewed** reduces **Awaiting review** while preserving
++its recorded QC issue. Excel recalculates the dashboard and charts when source
++fields change. Each app update extends the formulas, refreshes categories, and
++retains row identities, history, operator columns, formulas and extra worksheets.
++The patient/control tabs provide filtered subsets of the run ledger.
++
++Close the workbook in Excel while running an analysis. A locked workbook cannot
++be replaced; the previous file stays intact and the app reports the save failure.
+ No additional local, master, monthly, or yearly workbooks are created.
+ General profiles also specify ladder, size-standard channel, sample channels,
+ and base-pair range.
+diff --git a/gui_qt/tabs/tab_settings.py b/gui_qt/tabs/tab_settings.py
+index 196524705c7f48892ae8b71f738027f726c89d7b..b5b4d997b31be001d66a45d099fbc0e70d7fa470 100644
+--- a/gui_qt/tabs/tab_settings.py
++++ b/gui_qt/tabs/tab_settings.py
+@@ -101,11 +101,15 @@ class TabAnalysisSettings(QWidget):
+         layout.addRow("Default Output Folder:", row_out)
+ 
+         row_excel = QHBoxLayout()
++        self.chk_tracking_excel = QCheckBox("Update Excel automatically after runs")
++        layout.addRow(self.chk_tracking_excel)
+         self.tracking_excel_path = QLineEdit()
+-        self.tracking_excel_path.setPlaceholderText("Leave blank to disable Excel tracking")
+         self.tracking_excel_path.setToolTip(
+-            "Choose an existing workbook to keep its tracking history, or enter a path for a new workbook."
++            "Leave blank to use the automatic Tracking file. Choose an existing workbook "
++            "to retain its history, or enter a new file path. Close the file in Excel during runs."
+         )
++        self.default_output.textChanged.connect(self._update_tracking_placeholder)
++        self.chk_tracking_excel.toggled.connect(self.tracking_excel_path.setEnabled)
+         btn_browse_excel = QPushButton("Browse...")
+         btn_browse_excel.clicked.connect(self._browse_excel_path)
+         row_excel.addWidget(self.tracking_excel_path, stretch=1)
+@@ -207,6 +211,9 @@ class TabAnalysisSettings(QWidget):
+         self.default_input.setText(batch_settings.get("base_input_dir", str(Path.home())))
+         self.default_output.setText(batch_settings.get("output_base", str(Path.home())))
+         self.tracking_excel_path.setText(batch_settings.get("tracking_excel_path") or batch_settings.get("global_tracking_excel_path") or "")
++        self.chk_tracking_excel.setChecked(bool(batch_settings.get("tracking_excel_enabled", True)))
++        self.tracking_excel_path.setEnabled(self.chk_tracking_excel.isChecked())
++        self._update_tracking_placeholder()
+         self.global_tracking_excel_path.setText(
+             str(batch_settings.get("global_tracking_excel_path", "") or "")
+         )
+@@ -242,6 +249,7 @@ class TabAnalysisSettings(QWidget):
+         batch_settings["base_input_dir"] = self.default_input.text().strip()
+         batch_settings["output_base"] = self.default_output.text().strip()
+         batch_settings["tracking_excel_path"] = self.tracking_excel_path.text().strip()
++        batch_settings["tracking_excel_enabled"] = self.chk_tracking_excel.isChecked()
+         batch_settings["global_tracking_excel_path"] = ""
+         batch_settings["aggregate_by_patient"] = self.chk_agg_pat.isChecked()
+         batch_settings["patient_id_regex"] = self.patient_regex.text().strip()
+@@ -283,6 +291,17 @@ class TabAnalysisSettings(QWidget):
+         self.dirty_lbl.setText("Unsaved profile changes" if dirty else "")
+         self.dirty_lbl.setStyleSheet("color: #b45309; font-weight: 500;")
+ 
++    def _update_tracking_placeholder(self) -> None:
++        name = {
++            "clonality": "HemaFrag_Clonality_All_Runs.xlsx",
++            "flt3": "HemaFrag_FLT3_All_Runs.xlsx",
++        }.get(self.analysis_id)
++        if name:
++            folder = Path(self.default_output.text().strip() or Path.home()) / "Tracking"
++            self.tracking_excel_path.setPlaceholderText(str(folder / name))
++        else:
++            self.tracking_excel_path.setPlaceholderText("Optional Excel file")
++
+     def _connect_dirty_signals(self) -> None:
+         for widget in self.findChildren(QLineEdit):
+             widget.textChanged.connect(lambda _value: self._set_dirty())
+diff --git a/scripts/run_clonality_yearly.py b/scripts/run_clonality_yearly.py
+index f2202585bec0cb5b6559c679f50acf5e0c20bcf2..fc41321a22a8cbf7628464098ad59ea8be0e1bc9 100644
+--- a/scripts/run_clonality_yearly.py
++++ b/scripts/run_clonality_yearly.py
+@@ -242,7 +242,7 @@ def run_yearly_validation(
+     )
+     manifest["failed_items"] = failures
+     manifest["combined_workbook_path"] = (
+-        str(workbook_path.resolve()) if workbook_path else ""
++        str(workbook_path.resolve()) if workbook_path and workbook_path.is_file() else ""
+     )
+     manifest["review_bundles"] = _review_bundles(run_root)
+     manifest["updated_at_utc"] = _utc_now()
+diff --git a/scripts/run_flt3_yearly.py b/scripts/run_flt3_yearly.py
+index c83de55aa9c8c2eefc3c1ec6b77e8093ea47fd7c..71cbb22e913d72b4b5e1f4693a509676987bd79e 100644
+--- a/scripts/run_flt3_yearly.py
++++ b/scripts/run_flt3_yearly.py
+@@ -318,7 +318,7 @@ def run_yearly_validation(
+     )
+     manifest["failed_items"] = failures
+     manifest["combined_workbook_path"] = (
+-        str(workbook_path.resolve()) if workbook_path else ""
++        str(workbook_path.resolve()) if workbook_path and workbook_path.is_file() else ""
+     )
+     manifest["review_bundles"] = [
+         str(path.parent.resolve())
+diff --git a/tests/conftest.py b/tests/conftest.py
+index 838603f76a549d9897f9069bd3ffd5ce7016cf26..4714a545282cfc39dcf7d6636fabc0800b8064ee 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -35,6 +35,8 @@ def isolated_operator_state(monkeypatch, tmp_path):
+     previous = copy.deepcopy(config.APP_SETTINGS)
+     config.APP_SETTINGS.clear()
+     config.APP_SETTINGS.update(copy.deepcopy(config.DEFAULT_SETTINGS))
++    for profile in config.APP_SETTINGS["analyses"].values():
++        profile["batch"]["output_base"] = str(tmp_path / "output")
+     monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.yaml")
+     monkeypatch.setattr(config, "LEGACY_SETTINGS_PATH", tmp_path / "legacy.yaml")
+     monkeypatch.setenv("HEMAFRAG_SETTINGS_PATH", str(tmp_path / "settings.yaml"))
+diff --git a/tests/test_clonality_tracking_output.py b/tests/test_clonality_tracking_output.py
+index 361157f028750defbcd307742b39d311c2e3ece0..bc5ee9d5eed1dc1b8f67689a4de246308f79d57e 100644
+--- a/tests/test_clonality_tracking_output.py
++++ b/tests/test_clonality_tracking_output.py
+@@ -111,7 +111,7 @@ class ClonalityTrackingOutputTests(unittest.TestCase):
+             dashboard = wb["Dashboard"]
+             self.assertEqual(dashboard["A16"].value, "Assay")
+             self.assertEqual(dashboard["A17"].value, "FR1")
+-            self.assertEqual(dashboard["C5"].value, 0)
++            self.assertEqual(dashboard["C5"].data_type, "f")
+             for sheet_name in ("Runs", "Patient_Runs", "Control_Runs", "PK_Peaks"):
+                 sheet = wb[sheet_name]
+                 self.assertEqual(
+@@ -147,12 +147,11 @@ class ClonalityTrackingOutputTests(unittest.TestCase):
+             runs = pd.read_excel(workbook, sheet_name="Runs", engine="openpyxl")
+             manual_row = runs.loc[runs["LadderFitStrategy"].eq("manual_adjustment")].iloc[0]
+             self.assertTrue(bool(manual_row["ManualAdjustmentUsed"]))
+-            wb = load_workbook(workbook, data_only=True)
++            wb = load_workbook(workbook, data_only=False)
+             dashboard = wb["Dashboard"]
+-            self.assertEqual(dashboard["C5"].value, 1)
+-            self.assertEqual(dashboard["D5"].value, 1)
+-            self.assertEqual(dashboard["E17"].value, 1)
+-            self.assertEqual(dashboard["F17"].value, 1)
++            # Recalculation results are exercised in native Excel integration tests.
++            for address in ("C5", "D5", "E17", "F17"):
++                self.assertEqual(dashboard[address].data_type, "f")
+             wb.close()
+ 
+     def test_new_tracking_workbook_ignores_retired_ml_and_chemist_fields(self) -> None:
+diff --git a/tests/test_flt3_archive_runner.py b/tests/test_flt3_archive_runner.py
+index aca5c95e913687480bb590e01f302bcdf5962dc6..34d9774b5538b6d4ae4ce772be9949d0c9e15957 100644
+--- a/tests/test_flt3_archive_runner.py
++++ b/tests/test_flt3_archive_runner.py
+@@ -176,7 +176,8 @@ def test_flt3_yearly_runner_writes_review_bundle_and_manifest(
+     assert cases.is_file()
+     assert summary["review_case_count"] == 1
+     assert summary["run_manifest_path"].endswith("run.json")
+-    assert captured["tracking_excel_path"] is None
++    from config import resolve_analysis_excel_output_path
++    assert captured["tracking_excel_path"] == resolve_analysis_excel_output_path("flt3", tmp_path, "Tracking.xlsx")
+ 
+ 
+ def test_flt3_yearly_runner_propagates_cancellation_and_skips_combine(
+diff --git a/tests/test_flt3_pipeline_completion.py b/tests/test_flt3_pipeline_completion.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e5faa763da8e448acdaab9f3b714c8c4bd41d39
+--- /dev/null
++++ b/tests/test_flt3_pipeline_completion.py
+@@ -0,0 +1,53 @@
++"""Exercise the FLT3 completion path used by both patient and QC jobs."""
++from unittest.mock import Mock
++
++import pytest
++
++
++@pytest.mark.parametrize("mode", ["all", "controls"])
++def test_flt3_pipeline_completes_after_selection(monkeypatch, tmp_path, mode):
++    from core.analyses.flt3.pipeline import _legacy as pipeline
++
++    entry = {"file_name": "synthetic.fsa", "ladder_qc_status": "ok"}
++    monkeypatch.setattr(pipeline, "_scan_files", lambda *a, **kw: [tmp_path / "synthetic.fsa"])
++    monkeypatch.setattr(pipeline, "_should_use_multiprocessing", lambda: False)
++    monkeypatch.setattr(pipeline, "classify_fsa", lambda p: {"selection_key": "synthetic"})
++    monkeypatch.setattr(pipeline, "_select_best_entry", lambda candidates: entry)
++    monkeypatch.setattr(pipeline, "_calculate_ratios", lambda entries: None)
++    writer = Mock()
++    monkeypatch.setattr(pipeline, "update_flt3_npm1_qc_tracker_workbook", writer)
++
++    assert pipeline.run_pipeline(
++        tmp_path, tmp_path / "output", return_entries=True,
++        make_dit_reports=False, mode=mode,
++    ) == [entry]
++    assert writer.call_args.args[1] == [entry]
++
++
++def test_flt3_completion_uses_captured_settings(monkeypatch, tmp_path):
++    from config import APP_SETTINGS
++    from core.analyses.flt3.pipeline import _legacy as pipeline
++    from core.run_context import RunContext
++
++    selected = tmp_path / "captured.xlsx"
++    context = RunContext.create(analysis_id="flt3", settings={
++        "general": {"author": "Captured operator"},
++        "engine": {"export_diagnostic_csv": True},
++        "analyses": {"flt3": {"batch": {"tracking_excel_path": str(selected)}}},
++    })
++    monkeypatch.setitem(APP_SETTINGS, "engine", {"export_diagnostic_csv": False})
++    entry = {"file_name": "synthetic.fsa", "ladder_qc_status": "ok"}
++    monkeypatch.setattr(pipeline, "_scan_files", lambda *a, **kw: [tmp_path / "synthetic.fsa"])
++    monkeypatch.setattr(pipeline, "_should_use_multiprocessing", lambda: False)
++    monkeypatch.setattr(pipeline, "classify_fsa", lambda p: {"selection_key": "synthetic"})
++    monkeypatch.setattr(pipeline, "_select_best_entry", lambda candidates: entry)
++    monkeypatch.setattr(pipeline, "_calculate_ratios", lambda entries: None)
++    writer = Mock()
++    export = Mock()
++    monkeypatch.setattr(pipeline, "update_flt3_npm1_qc_tracker_workbook", writer)
++    monkeypatch.setattr(pipeline, "generate_flt3_peak_report", export)
++    monkeypatch.setattr(pipeline, "generate_flt3_bp_validation_report", Mock())
++    pipeline.run_pipeline(tmp_path, make_dit_reports=False, run_context=context)
++    assert writer.call_args.args[0] == selected
++    assert entry["operator"] == "Captured operator"
++    export.assert_called_once()
+diff --git a/tests/test_flt3_tracking_output.py b/tests/test_flt3_tracking_output.py
+index 9fb125e7105bd1bf32fb69158f2f51597d40f310..7fdb7d81e0ce9cd9172649fff34a9b2d17d71d9e 100644
+--- a/tests/test_flt3_tracking_output.py
++++ b/tests/test_flt3_tracking_output.py
+@@ -112,7 +112,7 @@ class Flt3TrackingOutputTests(unittest.TestCase):
+             dashboard = wb["Dashboard"]
+             self.assertEqual(dashboard["A16"].value, "Assay")
+             self.assertEqual(dashboard["A17"].value, "FLT3-D835")
+-            self.assertEqual(dashboard["E6"].value, 0)
++            self.assertEqual(dashboard["E6"].data_type, "f")
+             wb.close()
+ 
+     def test_flt3_tracking_preserves_rox500_qc_sheets_in_shared_global_workbook(self) -> None:
+diff --git a/tests/test_pipeline_automatic_tracking.py b/tests/test_pipeline_automatic_tracking.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec6a853b5379f97f3432631118560a7f75dea1f9
+--- /dev/null
++++ b/tests/test_pipeline_automatic_tracking.py
+@@ -0,0 +1,46 @@
++"""Both patient and control completion create the owning analysis's workbook."""
++import pytest
++from openpyxl import load_workbook
++
++
++@pytest.mark.parametrize("analysis", ["clonality", "flt3"])
++@pytest.mark.parametrize("mode", ["all", "controls"])
++def test_pipeline_publishes_automatic_tracking_with_snapshot(monkeypatch, tmp_path, analysis, mode):
++    from core.pipeline import run_pipeline
++    from core.run_context import RunContext
++    from config import APP_SETTINGS, resolve_analysis_excel_output_path
++
++    context = RunContext.create(analysis_id=analysis, settings={
++        "general": {"author": "Queued operator"},
++        "analyses": {analysis: {"batch": {"output_base": str(tmp_path / "shared")}}},
++    })
++    if analysis == "clonality":
++        from core.analyses.clonality import pipeline
++        from test_clonality_tracking_output import _entry
++        specimen = "PK" if mode == "controls" else "26OUM00001"
++        entry = _entry(f"{specimen}_FR1__260526_A01_TEST.fsa", dit=specimen if mode == "all" else "")
++        monkeypatch.setattr(pipeline, "_analyze_files", lambda *args, **kwargs: ([entry], 0))
++    else:
++        from core.analyses.flt3.pipeline import _legacy as pipeline
++        from test_flt3_tracking_output import _entry
++        specimen = "IVS-P001" if mode == "controls" else "26OUM00001"
++        entry = _entry(f"{specimen}_ITD__260526_A01_TEST.fsa", specimen_id=specimen)
++        monkeypatch.setattr(pipeline, "_should_use_multiprocessing", lambda: False)
++        monkeypatch.setattr(pipeline, "classify_fsa", lambda path: {"selection_key": "test"})
++        monkeypatch.setattr(pipeline, "_select_best_entry", lambda files: entry)
++    monkeypatch.setattr(pipeline, "_scan_files", lambda *args, **kwargs: [tmp_path / entry["file_name"]])
++    monkeypatch.setitem(APP_SETTINGS, "active_analysis", "general")
++    path = resolve_analysis_excel_output_path(analysis, tmp_path, "ignored.xlsx", context.settings_snapshot)
++    for _ in range(2):
++        assert run_pipeline(
++            tmp_path, tmp_path / "run-output", return_entries=True,
++            make_dit_reports=False, mode=mode, run_context=context,
++        ) == [entry]
++    assert list((tmp_path / "shared" / "Tracking").glob("*.xlsx")) == [path]
++    book = load_workbook(path)
++    headers = {c.value: c.column for c in book["Runs"][1]}
++    assert book["Runs"].max_row == 2
++    assert book["Runs"].cell(2, headers["Operator"]).value == "Queued operator"
++    assert book["Runs"].cell(2, headers["SampleKind"]).value == ("control" if mode == "controls" else "patient")
++    assert book["Dashboard"]["A6" if analysis == "flt3" else "A5"].data_type == "f"
++    book.close()
+diff --git a/tests/test_run_context_dispatch.py b/tests/test_run_context_dispatch.py
+index cc41377e60edcdf5085e9992d69d458233e3b123..16b821d0db6d6b97c672c5e9c897413817914723 100644
+--- a/tests/test_run_context_dispatch.py
++++ b/tests/test_run_context_dispatch.py
+@@ -70,7 +70,7 @@ def test_parallel_contexts_dispatch_despite_global_mutation(monkeypatch, tmp_pat
+     assert {global_analysis for _, global_analysis in seen} == {"flt3"}
+ 
+ 
+-@pytest.mark.parametrize("analysis_id", ["general", "clonality"])
++@pytest.mark.parametrize("analysis_id", ["general", "clonality", "flt3"])
+ def test_pipeline_forwards_context_to_context_aware_analysis(monkeypatch, tmp_path, analysis_id):
+     from core import pipeline
+ 
+diff --git a/tests/test_single_tracking_policy.py b/tests/test_single_tracking_policy.py
+index 18767738ff827677ab4539aeda5e2a2262fae31b..4da910cdcff3082e9ff0611c4290c44570ed8103 100644
+--- a/tests/test_single_tracking_policy.py
++++ b/tests/test_single_tracking_policy.py
+@@ -16,6 +16,11 @@ def test_only_selected_workbook_is_resolved(analysis, tmp_path):
+     settings['analyses'][analysis]['batch']['tracking_excel_path'] = ''
+     assert resolve_analysis_excel_output_path(analysis, tmp_path, 'extra.xlsx', settings) == tmp_path / 'old-master.xlsx'
+     settings['analyses'][analysis]['batch']['global_tracking_excel_path'] = ''
++    settings['analyses'][analysis]['batch']['output_base'] = str(tmp_path)
++    expected_name = 'HemaFrag_FLT3_All_Runs.xlsx' if analysis == 'flt3' else 'HemaFrag_Clonality_All_Runs.xlsx'
++    assert resolve_analysis_excel_output_path(analysis, tmp_path / 'run-one', 'extra.xlsx', settings) == tmp_path / 'Tracking' / expected_name
++    assert resolve_analysis_excel_output_path(analysis, tmp_path / 'run-two', 'extra.xlsx', settings) == tmp_path / 'Tracking' / expected_name
++    settings['analyses'][analysis]['batch']['tracking_excel_enabled'] = False
+     assert resolve_analysis_excel_output_path(analysis, tmp_path, 'extra.xlsx', settings) is None
+ 
+ 
+@@ -98,13 +103,32 @@ def test_settings_migrates_legacy_master_and_allows_disabling(qapp, monkeypatch,
+     saved = config.load_settings(config.SETTINGS_PATH)['analyses']['flt3']['batch']
+     assert saved['tracking_excel_path'] == str(tmp_path / 'chosen.xlsx')
+     assert saved['global_tracking_excel_path'] == ''
+-    page.tracking_excel_path.clear()
++    page.chk_tracking_excel.setChecked(False)
+     assert page.save()
+     saved = config.load_settings(config.SETTINGS_PATH)
+     assert config.resolve_analysis_excel_output_path('flt3', tmp_path, 'extra.xlsx', saved) is None
+     assert not list(tmp_path.glob('*.xlsx'))
+ 
+ 
++def test_empty_settings_do_not_use_live_operator_configuration(monkeypatch, tmp_path):
++    import config
++    monkeypatch.setitem(config.APP_SETTINGS['analyses']['flt3']['batch'], 'tracking_excel_path', 'private.xlsx')
++    assert config.get_analysis_settings('flt3', {})['batch']['tracking_excel_path'] == ''
++
++
++@pytest.mark.parametrize('analysis', ['clonality', 'flt3'])
++def test_automatic_tracking_checkbox_and_placeholder(qapp, tmp_path, analysis):
++    import config
++    from gui_qt.tabs.tab_settings import TabAnalysisSettings
++    profile = config.APP_SETTINGS['analyses'][analysis]['batch']
++    profile.update(tracking_excel_path='', global_tracking_excel_path='', output_base=str(tmp_path))
++    page = TabAnalysisSettings(analysis)
++    assert page.chk_tracking_excel.isChecked()
++    assert 'Tracking' in page.tracking_excel_path.placeholderText()
++    assert page.save()
++    assert config.resolve_analysis_excel_output_path(analysis, tmp_path / 'run', 'extra.xlsx').parent == tmp_path / 'Tracking'
++
++
+ @pytest.mark.parametrize('analysis,assays', [
+     ('flt3', ['FLT3-ITD', 'FLT3-D835', 'NPM1']),
+     ('clonality', ['FR1', 'FR2', 'FR3', 'IGK', 'KDE', 'TCRbA', 'TCRbB', 'TCRbC',
+diff --git a/tests/test_tracking_dashboard_formulas.py b/tests/test_tracking_dashboard_formulas.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..6864840b884233b039532c2039a1cb44ea8408c6
+--- /dev/null
++++ b/tests/test_tracking_dashboard_formulas.py
+@@ -0,0 +1,65 @@
++"""Live dashboards must survive appends, reruns, and operator edits."""
++import pytest
++from openpyxl import load_workbook
++
++
++@pytest.fixture(params=["flt3", "clonality"])
++def tracking_case(request):
++    if request.param == "flt3":
++        from test_flt3_tracking_output import _entry
++        from core.analyses.flt3.qc_tracker import update_flt3_npm1_qc_tracker_workbook as update
++        return request.param, _entry, update, 6
++    from test_clonality_tracking_output import _entry
++    from core.analyses.clonality.tracking_excel import update_clonality_tracking_workbook as update
++    return request.param, _entry, update, 5
++
++
++def test_dashboard_formulas_and_history_extend(tmp_path, tracking_case):
++    analysis, entry, update, metric_row = tracking_case
++    path = tmp_path / "history.xlsx"
++    first = entry("26OUM00001_FR1_A01.fsa")
++    first["source_run_dir"] = "synthetic_run"
++    update(path, [first])
++    book = load_workbook(path)
++    sheet = book["Runs"]
++    sheet.cell(1, sheet.max_column + 1, "OperatorCalculation")
++    sheet.cell(2, sheet.max_column, "=LEN(D2)")
++    book.create_sheet("Lab notes")["A1"] = "Keep this note"
++    book.save(path)
++    book.close()
++    second = entry("26OUM00002_FR1_A02.fsa")
++    second["source_run_dir"] = "synthetic_run"
++    second["ladder_qc_status"] = "warning"
++    update(path, [first, second])
++    update(path, [first])
++
++    book = load_workbook(path)
++    sheet = book["Runs"]
++    headers = {c.value: c.column for c in sheet[1]}
++    assert sheet.max_row == 3
++    assert book["Lab notes"]["A1"].value == "Keep this note"
++    assert sheet.cell(3, headers["OperatorCalculation"]).value == "=LEN(D3)"
++    for name in ("DashboardReview", "DashboardMonth", "DashboardAccepted", "DashboardOpenReview"):
++        assert sheet.cell(2, headers[name]).data_type == "f"
++        assert sheet.cell(3, headers[name]).data_type == "f"
++    dashboard = book["Dashboard"]
++    assert dashboard.cell(metric_row, 1).data_type == "f"
++    assert dashboard["B17"].data_type == "f"
++    monthly_row = next(c.row for row in dashboard for c in row if c.value == "Monthly trends")
++    assert any(c.data_type == "f" for row in dashboard.iter_rows(min_row=monthly_row + 2) for c in row)
++    assert len(dashboard._charts) >= 2
++    assert book.calculation.calcMode == "auto"
++    assert book.calculation.fullCalcOnLoad
++    assert not any(cell.data_type == "e" for ws in book for row in ws for cell in row)
++    book.close()
++
++
++def test_empty_dashboard_is_valid(tmp_path, tracking_case):
++    _, _, update, metric_row = tracking_case
++    path = tmp_path / "empty.xlsx"
++    update(path, [])
++    book = load_workbook(path)
++    assert book["Dashboard"].cell(metric_row, 1).data_type == "f"
++    monthly_row = next(c.row for row in book["Dashboard"] for c in row if c.value == "Monthly trends")
++    assert book["Dashboard"].cell(monthly_row + 2, 2).data_type == "f"
++    book.close()
+diff --git a/tests/test_tracking_excel_recalculation.py b/tests/test_tracking_excel_recalculation.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d5eb283efa91d59833dffd9426bb6a64efbc946
+--- /dev/null
++++ b/tests/test_tracking_excel_recalculation.py
+@@ -0,0 +1,157 @@
++"""Recalculate in desktop Excel when installed; other environments skip this check."""
++import json
++import shutil
++import subprocess
++
++import pytest
++from openpyxl import load_workbook
++
++
++EXCEL_CHECK = r'''
++param([string]$WorkbookPath, [string]$Analysis)
++$ErrorActionPreference = 'Stop'
++if ($null -eq [type]::GetTypeFromProgID('Excel.Application')) {
++    Write-Output '{"skip":"Desktop Excel is not installed"}'
++    exit 0
++}
++$excel = $null
++$book = $null
++function Assert-Number($Actual, $Expected, $Label) {
++    if ([math]::Abs([double]$Actual - [double]$Expected) -gt 0.0000001) {
++        throw "$Label expected $Expected, got $Actual"
++    }
++}
++try {
++    $excel = New-Object -ComObject Excel.Application
++    $excel.Visible = $false
++    $excel.DisplayAlerts = $false
++    $book = $excel.Workbooks.Open($WorkbookPath, 0, $false)
++    $excel.CalculateFullRebuild()
++    $runs = $book.Worksheets.Item('Runs')
++    $dash = $book.Worksheets.Item('Dashboard')
++    $runs.Activate()
++    $headers = @{}
++    for ($col = 1; $col -le $runs.UsedRange.Columns.Count; $col++) {
++        $headers[[string]$runs.Cells.Item(1, $col).Value2] = $col
++    }
++    $metricRow = if ($Analysis -eq 'flt3') { 6 } else { 5 }
++    $reviewCol = if ($Analysis -eq 'flt3') { 5 } else { 3 }
++    $monthlyRow = 0
++    for ($row = 1; $row -le $dash.UsedRange.Rows.Count; $row++) {
++        if ($dash.Cells.Item($row, 1).Text -eq 'Monthly trends') { $monthlyRow = $row + 13; break }
++    }
++    if ($monthlyRow -eq 0) { throw 'Monthly trend table is missing' }
++    if ($dash.Cells.Item($metricRow, 8).Text -match '#') { throw 'Latest date does not fit in its cell' }
++    foreach ($chartObject in $dash.ChartObjects()) {
++        Assert-Number $chartObject.Chart.Axes(1).TickLabels.Font.Size 10 'readable chart labels'
++    }
++    Assert-Number $dash.Cells.Item($metricRow, 1).Value2 2 'injections'
++    Assert-Number $dash.Cells.Item($metricRow, $reviewCol).Value2 1 'QC review'
++    Assert-Number $dash.Cells.Item($metricRow, 10).Value2 1 'awaiting review'
++    Assert-Number $dash.Range('B17').Value2 2 'assay injections'
++    Assert-Number $dash.Range('E17').Value2 1 'assay QC review'
++    Assert-Number $dash.Cells.Item($monthlyRow, 2).Value2 2 'monthly injections'
++    $warningColor = $runs.Cells.Item(3, $headers['LadderQC']).DisplayFormat.Interior.Color
++    $runs.Cells.Item(3, $headers['ReviewStatus']).Value2 = 'Reviewed'
++    $excel.CalculateFullRebuild()
++    Assert-Number $dash.Cells.Item($metricRow, 10).Value2 0 'review completion'
++    Assert-Number $dash.Cells.Item($metricRow, $reviewCol).Value2 1 'QC issue remains recorded'
++    $runs.Cells.Item(3, $headers['LadderQC']).Value2 = 'ok'
++    $excel.CalculateFullRebuild()
++    Assert-Number $dash.Cells.Item($metricRow, $reviewCol).Value2 0 'live QC edit'
++    Assert-Number $dash.Range('E17').Value2 0 'live assay QC edit'
++    if ($warningColor -eq $runs.Cells.Item(3, $headers['LadderQC']).DisplayFormat.Interior.Color) {
++        throw 'QC cell color did not react to the status edit'
++    }
++    if ($Analysis -eq 'clonality') {
++        Assert-Number $dash.Range('E5').Value2 1 'accepted fit rate'
++        Assert-Number $dash.Range('L9').Value2 1.5 'mean absolute marker delta'
++        Assert-Number $dash.Range('M9').Value2 1.5 'maximum absolute marker delta'
++        $pk = $book.Worksheets.Item('PK_Peaks')
++        $deltaCol = 0
++        for ($col = 1; $col -le $pk.UsedRange.Columns.Count; $col++) {
++            if ($pk.Cells.Item(1, $col).Value2 -eq 'DeltaBP') { $deltaCol = $col }
++        }
++        $pk.Cells.Item(2, $deltaCol).Value2 = -3.25
++        $excel.CalculateFullRebuild()
++        Assert-Number $dash.Range('L9').Value2 3.25 'live marker mean'
++        Assert-Number $dash.Range('M9').Value2 3.25 'live marker maximum'
++        Assert-Number $dash.Range('N9').Value2 1 'live marker over 2 bp'
++        $pk.Cells.Item(2, $deltaCol).Value2 = ''
++        $excel.CalculateFullRebuild()
++        if ([string]$dash.Range('L9').Value2 -ne '' -or [string]$dash.Range('M9').Value2 -ne '') {
++            throw 'Missing marker deviation must remain blank'
++        }
++        $pk.Cells.Item(2, $deltaCol).Value2 = 0
++        $excel.CalculateFullRebuild()
++        Assert-Number $dash.Range('L9').Value2 0 'measured zero deviation'
++        Assert-Number $dash.Range('M9').Value2 0 'measured maximum zero deviation'
++    }
++    $runs.Cells.Item(3, $headers['RunDate']).Value2 = '2026-04-26'
++    $excel.CalculateFullRebuild()
++    Assert-Number $dash.Cells.Item($monthlyRow, 2).Value2 1 'latest month after date edit'
++    Assert-Number $dash.Cells.Item(($monthlyRow - 1), 2).Value2 1 'prior month after date edit'
++    # Restore source inputs before leaving a reusable artifact.
++    $runs.Cells.Item(3, $headers['RunDate']).Value2 = '2026-05-26'
++    $runs.Cells.Item(3, $headers['LadderQC']).Value2 = 'warning'
++    $runs.Cells.Item(3, $headers['ReviewStatus']).Value2 = ''
++    if ($Analysis -eq 'clonality') { $pk.Cells.Item(2, $deltaCol).Value2 = -1.5 }
++    $excel.CalculateFullRebuild()
++    $book.Save()
++    Write-Output '{"verified":true}'
++} finally {
++    if ($null -ne $book) { $book.Close($false) }
++    if ($null -ne $excel) { $excel.Quit() }
++    [GC]::Collect()
++    [GC]::WaitForPendingFinalizers()
++}
++'''
++
++
++@pytest.mark.parametrize("analysis", ["flt3", "clonality"])
++def test_native_excel_recalculates_after_edits(tmp_path, analysis):
++    powershell = shutil.which("powershell")
++    if powershell is None:
++        pytest.skip("Desktop Excel COM check requires Windows PowerShell")
++    if analysis == "flt3":
++        from test_flt3_tracking_output import _entry
++        from core.analyses.flt3.qc_tracker import update_flt3_npm1_qc_tracker_workbook as update
++        first = _entry("26OUM00001_ITD__260526_A01_H9TEST01.fsa")
++        second = _entry("26OUM00002_ITD__260526_A02_H9TEST01.fsa", specimen_id="26OUM00002")
++        second.update(dit="26OUM00002", well_id="A02")
++    else:
++        from test_clonality_tracking_output import _entry
++        from core.analyses.clonality.tracking_excel import update_clonality_tracking_workbook as update
++        first = _entry("PK_FR1__260526_A01_H9TEST01.fsa")
++        second = _entry("26OUM00002_FR1__260526_A02_H9TEST01.fsa", dit="26OUM00002")
++    for entry in (first, second):
++        entry.update(source_run_dir="synthetic_run", run_date="2026-05-26")
++    second["ladder_qc_status"] = "warning"
++    path = tmp_path / "native.xlsx"
++    update(path, [first, second])
++    if analysis == "clonality":
++        book = load_workbook(path)
++        pk = book["PK_Peaks"]
++        headers = {c.value: c.column for c in pk[1]}
++        # A synthetic marker with a known deviation, independent of peak detection.
++        for name, value in {"File": first["file_name"], "Assay": "FR1", "Kind": "sample", "DeltaBP": -1.5,
++                            "IdentityKey": "synthetic-marker", "MarkerName": "known-peak"}.items():
++            pk.cell(2, headers[name], value)
++        book.save(path)
++        book.close()
++        from core.analyses.clonality.tracking_dashboard import refresh_clonality_tracking_dashboard
++        refresh_clonality_tracking_dashboard(path)
++    script = tmp_path / "verify.ps1"
++    script.write_text(EXCEL_CHECK, encoding="utf-8-sig")
++    result = subprocess.run(
++        [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), str(path), analysis],
++        capture_output=True, text=True, timeout=90,
++    )
++    assert result.returncode == 0, result.stdout + result.stderr
++    outcome = json.loads(result.stdout.strip())
++    if "skip" in outcome:
++        pytest.skip(outcome["skip"])
++    assert outcome["verified"]
++    book = load_workbook(path, data_only=True)
++    assert not [(ws.title, c.coordinate, c.value) for ws in book for row in ws for c in row if c.data_type == "e"]
++    book.close()

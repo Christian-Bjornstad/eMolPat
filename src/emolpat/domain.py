@@ -153,3 +153,4 @@ class InstallResult:
     stage: str
     return_code: int | None = None
     rolled_back: bool = False
+    details: tuple[str, ...] = ()

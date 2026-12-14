@@ -136,15 +136,28 @@ def test_successful_install_writes_verified_record_atomically(tmp_path: Path) ->
     assert (paths.rollback / "1.1.0" / "manifest.json").is_file()
 
 
-def test_install_ignores_and_does_not_retain_an_older_portal_wheel(tmp_path: Path) -> None:
+def test_install_ignores_and_does_not_retain_older_component_wheels(tmp_path: Path) -> None:
     release = create_release(tmp_path / "release")
     stale = release / "packages" / "emolpat-1.0.0-py3-none-any.whl"
     stale.write_bytes(b"older wheel")
+    archer = release / "packages" / "archer_prosess-0.2.0-py3-none-any.whl"
+    archer.write_bytes(b"current Archer wheel")
+    older_archer = archer.with_name("archer_prosess-0.2.0.dev6-py3-none-any.whl")
+    older_archer.write_bytes(b"older Archer wheel")
+    manifest_path = release / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["files"].append({
+        "path": archer.relative_to(release).as_posix(),
+        "sha256": hashlib.sha256(archer.read_bytes()).hexdigest(),
+    })
+    manifest_path.write_text(json.dumps(manifest))
     paths = paths_at(tmp_path / "user")
     runner = RecordingRunner()
 
     assert install_release(release, runner, paths).ok
     assert str(stale) not in runner.commands[3].argv
+    assert str(older_archer) not in runner.commands[3].argv
+    assert str(archer) in runner.commands[3].argv
     assert stale.is_file()
     assert not (paths.rollback / "1.1.0" / "packages" / stale.name).exists()
 

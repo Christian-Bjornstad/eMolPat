@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="eMolPat suite 1.4.3" src="https://img.shields.io/badge/eMolPat-Suite%201.4.3-0c6669">
+  <img alt="eMolPat suite 1.4.4" src="https://img.shields.io/badge/eMolPat-Suite%201.4.4-0c6669">
   <img alt="Portal Python 3.12 through 3.15" src="https://img.shields.io/badge/Portal_Python-3.12%E2%80%933.15-3776AB?logo=python&amp;logoColor=white">
   <img alt="PyQt6 desktop portal" src="https://img.shields.io/badge/Desktop-PyQt6-41CD52?logo=qt&amp;logoColor=white">
   <img alt="Windows workstation" src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&amp;logoColor=white">
@@ -108,7 +108,7 @@ flowchart LR
 An approved release contains:
 
 ```text
-eMolPat-1.4.3/
+eMolPat-1.4.4/
 ├── Installer eMolPat.cmd
 ├── Start eMolPat.cmd
 └── suite/                     Protected, verified offline payload
@@ -204,11 +204,11 @@ Build and verify the atomic Windows release:
 
 ```powershell
 py -3.12 scripts\build_suite.py `
-  --version 1.4.3 `
+  --version 1.4.4 `
   --output dist `
   --component-root C:\path\to\eMolPat-components
 
-py -3.12 scripts\verify_suite.py dist\eMolPat-1.4.3
+py -3.12 scripts\verify_suite.py dist\eMolPat-1.4.4
 ```
 
 The build requires clean component trees at the exact commits in [`release/components.json`](release/components.json). It produces ten normalized package wheels, collects the checked-in hash-locked Windows dependency set, validates every transitive requirement, requested extra, target Python constraint, and wheel ABI, and writes a sorted cryptographic manifest.
@@ -238,8 +238,9 @@ eMolPat/
 - [Install through Python FELLES](docs/operations/python-felles.md)
 - [Repair the complete suite](docs/operations/repair.md)
 - [Managed-workstation release checklist](docs/validation/release-checklist.md)
+- [eMolPat 1.4.4 release notes](docs/releases/1.4.4.md)
 - [eMolPat 1.4.3 release notes](docs/releases/1.4.3.md)
 
 ## Release status
 
-Version 1.4.3 includes the incremental MolStat pathology update. Managed-workstation installation through Ivanti/Python FELLES and the laboratory release checklist are the operational acceptance steps.
+Version 1.4.4 updates Solide, HemaFrag, IGH Merge and Archer-prosess. Managed-workstation installation through Ivanti/Python FELLES and the laboratory release checklist are the operational acceptance steps.

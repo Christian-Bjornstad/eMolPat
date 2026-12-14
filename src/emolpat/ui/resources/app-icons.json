@@ -2,19 +2,19 @@
   "hemafrag": {
     "source_file": "assets/app_icon.png",
     "bundled_file": "hemafrag.png",
-    "commit": "51c5c05e4b2197c735995cfe0183f3dd29a94f39",
+    "commit": "bd4c61e983be4a73f7f08dbe52974744f02a0435",
     "sha256": "47aa39f3118d3c82dd8fc7863c49889b9323cde2ed4cd83be8509a1923b8d7ca"
   },
   "igh-merge": {
     "source_file": "src/igh_merge/assets/igh-merge-icon.png",
     "bundled_file": "igh-merge.png",
-    "commit": "4cfd8dc5a116e078eed24bc3c271cb61130cd408",
+    "commit": "772606ae51a6e2a40ae0c724200e087fd5861a35",
     "sha256": "cf7a72e437187610a64d7c73b43421014cf9991441f7e41c402cb35ca7188f6d"
   },
   "vpm-tolkning": {
     "source_file": "src/archer_processor/assets/vpm-tolkning-icon.png",
     "bundled_file": "vpm-tolkning.png",
-    "commit": "665314fb92767923e4bb00482af6c0d884cff7d2",
+    "commit": "cfa450ebbb133a7f95e63db03b530a1a48eaf35d",
     "sha256": "994b37601aac689ff31894a5a1764e22d83b4a4a028a656431a61bf7c372274d"
   },
   "mpn-tolkning": {
@@ -44,7 +44,7 @@
   "solide": {
     "source_file": "src/solide/assets/solide.png",
     "bundled_file": "solide.png",
-    "commit": "5462d9a438a69534dc607c5e92dead8b4fa03628",
+    "commit": "30fd4df00814e75ef05d49a9c21953c3fcaf4380",
     "sha256": "c1e963a50d6a2efac6fcc9ba48aba9b3470d6e1dcbfc1e3a63d42bafc3c121c4"
   },
   "qiaxcel": {
