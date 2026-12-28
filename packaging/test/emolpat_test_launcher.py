@@ -1,9 +1,9 @@
 """Launch a test suite in a separate Python user environment."""
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 
 def main(mode):
@@ -19,11 +19,15 @@ def main(mode):
     for key in ("PYTHONPATH", "PYTHONHOME", "PYTHONNOUSERSITE"):
         env.pop(key, None)
     env["PYTHONUSERBASE"] = str(root / "python-userbase")
-    env["LOCALAPPDATA"] = str(root / "app-state")
+    state = root / "app-state"
+    state.mkdir(parents=True, exist_ok=True)
+    env["LOCALAPPDATA"] = str(state.resolve())
     print("TEST suite:", manifest["suite_version"])
     print("TEST user base:", env["PYTHONUSERBASE"])
     print("TEST state:", env["LOCALAPPDATA"])
     if mode == "install" and input("Type TEST to install into the test environment: ") != "TEST":
         return 1
     script = suite / ("install_emolpat.py" if mode == "install" else "start_emolpat.py")
-    return subprocess.run([sys.executable, str(script)], env=env, cwd=str(suite)).returncode
+    return subprocess.run(
+        [sys.executable, str(script)], env=env, cwd=str(suite), check=False
+    ).returncode

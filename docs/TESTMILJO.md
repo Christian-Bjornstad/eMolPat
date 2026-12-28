@@ -6,7 +6,7 @@ Testet manuelt med eMolPat 1.4.5 og Python FELLES 3.14.6: separat underprosess, 
 
 Pakk ut en verifisert release i en egen mappe med navn som slutter på `-TEST`. Kopier de tre filene fra `packaging/test/` til release-mappen ved siden av `suite/`. Ikke erstatt ordinære startere. Kjør Installer eMolPat TEST.cmd, lim inn kommandoen i Python FELLES og bekreft med TEST. Bruk Start eMolPat TEST.cmd på samme måte.
 
-Underprosessen bruker `%LOCALAPPDATA%/eMolPat-TEST/python-userbase` som PYTHONUSERBASE og `%LOCALAPPDATA%/eMolPat-TEST/app-state` som LOCALAPPDATA. Miljøvariablene endres ikke globalt. Alle testreleaser deler dette testmiljøet; installer ønsket versjon før oppstart.
+Underprosessen bruker `%LOCALAPPDATA%/eMolPat-TEST/python-userbase` som PYTHONUSERBASE og `%LOCALAPPDATA%/eMolPat-TEST/app-state` som LOCALAPPDATA. Starteren oppretter app-state før den løser den faktiske filstien med Path.resolve(). Dette håndterer omdirigering til LocalCache i Windows Store Python (Python FELLES), som ellers kan føre til at MolStat avviser Edge-profilen. PYTHONUSERBASE beholdes uendret for å bruke eksisterende testinstallasjon. Miljøvariablene endres ikke globalt. Alle testreleaser deler dette testmiljøet; installer ønsket versjon før oppstart.
 
 ## Kontroll
 
