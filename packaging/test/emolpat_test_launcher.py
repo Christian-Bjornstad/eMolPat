@@ -20,8 +20,10 @@ def main(mode):
         env.pop(key, None)
     env["PYTHONUSERBASE"] = str(root / "python-userbase")
     state = root / "app-state"
-    state.mkdir(parents=True, exist_ok=True)
-    env["LOCALAPPDATA"] = str(state.resolve())
+    # Python FELLES can resolve the parent lexically but redirect its children.
+    probe = state / ".path-probe"
+    probe.mkdir(parents=True, exist_ok=True)
+    env["LOCALAPPDATA"] = str(probe.resolve().parent)
     print("TEST suite:", manifest["suite_version"])
     print("TEST user base:", env["PYTHONUSERBASE"])
     print("TEST state:", env["LOCALAPPDATA"])
