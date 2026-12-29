@@ -37,6 +37,8 @@ def test_release_workflow_is_tag_scoped_and_publishes_only_verified_assets() -> 
 def test_test_candidate_workflow_never_publishes_a_release() -> None:
     text = Path(".github/workflows/test-release.yml").read_text(encoding="utf-8")
     assert "branches: [feature/molstat-integration]" in text
+    assert "https://github.com/Christian-Bjornstad/MolStat.git" in text
+    assert "https://github.com/thomasamble/MolStat.git" not in text
     assert "contents: read" in text
     assert "scripts/test_components.py" in text
     assert "scripts/verify_suite.py" in text

@@ -58,7 +58,7 @@
   },
   {
     "id": "molstat",
-    "repository": "https://github.com/thomasamble/MolStat.git",
+    "repository": "https://github.com/Christian-Bjornstad/MolStat.git",
     "commit": "78f5c72fc39ab17b17506f3aebb5010093132540",
     "distribution": "molstat",
     "import_name": "molstat",

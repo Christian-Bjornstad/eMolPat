@@ -112,7 +112,7 @@ jobs:
         shell: pwsh
         run: |
           $component = @(Get-Content -Raw release/components.json | ConvertFrom-Json | Where-Object { $_.id -eq 'molstat' })
-          if ($component.Count -ne 1 -or $component[0].repository -ne 'https://github.com/thomasamble/MolStat.git' -or $component[0].commit -notmatch '^[0-9a-f]{40}$') { throw "Unexpected MolStat source declaration" }
+          if ($component.Count -ne 1 -or $component[0].repository -ne 'https://github.com/Christian-Bjornstad/MolStat.git' -or $component[0].commit -notmatch '^[0-9a-f]{40}$') { throw "Unexpected MolStat source declaration" }
           git clone --filter=blob:none --no-checkout $component[0].repository molstat-source
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git -C molstat-source fetch --depth=1 origin $component[0].commit

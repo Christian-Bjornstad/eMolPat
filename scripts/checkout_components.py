@@ -34,10 +34,7 @@ def checkout_components(
     root.mkdir(parents=True, exist_ok=True)
     results = []
     for component in components:
-        if REPOSITORY_PATTERN.fullmatch(component.repository) is None and not (
-            component.id == "molstat"
-            and component.repository == "https://github.com/thomasamble/MolStat.git"
-        ):
+        if REPOSITORY_PATTERN.fullmatch(component.repository) is None:
             raise ValueError(f"repository is not allowlisted: {component.id}")
         target = root / COMPONENT_DIRECTORIES[component.id]
         runner(
