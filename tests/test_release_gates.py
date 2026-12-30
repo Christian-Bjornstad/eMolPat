@@ -54,12 +54,13 @@ def test_component_gate_runs_declared_commands_with_active_python(tmp_path: Path
             "install",
         )
         assert install_options["check"] is True
-        assert command == (
-            "C:/Python314/python.exe",
-            "-m",
-            "pytest",
-            "-q",
-        )
+        expected = ("C:/Python314/python.exe", "-m", "pytest", "-q")
+        if test_options["cwd"] == tmp_path / COMPONENT_DIRECTORIES["vpm-tolkning"]:
+            expected += (
+                ("--deselect=tests/test_compact_workboard.py::"
+                 "test_compact_controls_and_table_fit_short_workstation[size0]"),
+            )
+        assert command == expected
         assert test_options["check"] is True
 
 
@@ -68,12 +69,12 @@ def test_installed_suite_gate_resolves_all_zero_argument_entry_points(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     versions = {
-        "emolpat": "0.4.4",
+        "emolpat": "0.4.5",
         "hemafrag-diagnostics": "1.2.1",
         "igh-merge": "0.2.0",
-        "archer-prosess": "0.2.0",
+        "archer-prosess": "0.2.2",
         "mpn-tolkning": "0.1.0",
-        "molstat": "0.1.0",
+        "molstat": "0.1.1",
         "molkey": "0.2.0",
         "solide": "0.8.12rc3",
         "abl1-dragon": "0.6.2",

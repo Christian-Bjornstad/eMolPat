@@ -1,0 +1,175 @@
+name: Build eMolPat test candidate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/molstat-integration]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    env:
+      RELEASE_VERSION: '1.4.5'
+      QT_QPA_PLATFORM: offscreen
+      # Keep the first component failure visible even if a later Qt teardown aborts.
+      PYTEST_ADDOPTS: "-x -vv"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - name: Isolate release build dependencies from runner tools
+        shell: pwsh
+        run: |
+          python -m venv "$env:RUNNER_TEMP/emolpat-release"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$env:RUNNER_TEMP/emolpat-release/Scripts" | Add-Content -LiteralPath $env:GITHUB_PATH
+      - name: Install development dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Static checks
+        run: python -m ruff check .
+      - name: Tests
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM="offscreen"
+          python -m pytest -q
+      - name: Checkout pinned applications
+        run: python scripts/checkout_components.py --output components
+      - name: Test pinned applications
+        run: python scripts/test_components.py --component-root components
+      - name: Build verified offline directory
+        run: python scripts/build_suite.py --version $env:RELEASE_VERSION --output dist --component-root components
+      - name: Verify assembled release
+        run: python scripts/verify_suite.py "dist/eMolPat-$env:RELEASE_VERSION"
+      - name: Install and smoke-test assembled wheels
+        shell: pwsh
+        run: |
+          $release = (Resolve-Path "dist/eMolPat-$env:RELEASE_VERSION").Path
+          python -m venv .release-smoke
+          $smokePython = (Resolve-Path ".release-smoke/Scripts/python.exe").Path
+          & $smokePython -m pip install `
+            --no-index `
+            --find-links "$release/wheelhouse" `
+            --require-hashes `
+            -r "$release/requirements.lock"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $packages = Get-ChildItem -LiteralPath "$release/packages" -Filter "*.whl"
+          & $smokePython -m pip install --no-index --no-deps @($packages.FullName)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $smokePython scripts/smoke_installed_suite.py "$release/manifest.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Create deterministic release assets
+        run: python scripts/archive_release.py "dist/eMolPat-$env:RELEASE_VERSION" --output dist
+      - name: Verify packaged installer in isolated user site
+        shell: pwsh
+        run: |
+          $archive = (Resolve-Path "dist/eMolPat-$env:RELEASE_VERSION-windows.zip").Path
+          $expected = ((Get-Content -LiteralPath "$archive.sha256") -split '\s+')[0]
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected.ToLowerInvariant()) { throw "Release ZIP checksum mismatch" }
+          $testRoot = Join-Path $env:RUNNER_TEMP "emolpat-packaged-install"
+          New-Item -ItemType Directory -Path $testRoot -ErrorAction Stop | Out-Null
+          Expand-Archive -LiteralPath $archive -DestinationPath "$testRoot/bundle" -ErrorAction Stop
+          $suite = (Resolve-Path "$testRoot/bundle/eMolPat-$env:RELEASE_VERSION/suite").Path
+          $env:PYTHONUSERBASE = Join-Path $testRoot "user-python"
+          $env:LOCALAPPDATA = Join-Path $testRoot "user-state"
+          $basePython = Join-Path $env:pythonLocation "python.exe"
+          & $basePython "$suite/install_emolpat.py"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $basePython scripts/smoke_installed_suite.py "$suite/manifest.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $basePython -c "import emolpat, molstat, site; from pathlib import Path; root = Path(site.getusersitepackages()).resolve(); assert Path(emolpat.__file__).resolve().is_relative_to(root); assert Path(molstat.__file__).resolve().is_relative_to(root)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $record = Get-Content -LiteralPath "$env:LOCALAPPDATA/eMolPat/install-record.json" | ConvertFrom-Json
+          if ($record.suite_version -ne $env:RELEASE_VERSION) { throw "Wrong install record version" }
+      - name: Upload test candidate only
+        uses: actions/upload-artifact@v4
+        with:
+          name: eMolPat-1.4.5-test-${{ github.sha }}
+          path: |
+            dist/eMolPat-1.4.5-windows.zip
+            dist/eMolPat-1.4.5-windows.zip.sha256
+          if-no-files-found: error
+
+  molstat-only:
+    # Keep MolStat verification independent of any unrelated suite blocker.
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          architecture: x64
+      - name: Checkout exact approved MolStat source
+        shell: pwsh
+        run: |
+          $component = @(Get-Content -Raw release/components.json | ConvertFrom-Json | Where-Object { $_.id -eq 'molstat' })
+          if ($component.Count -ne 1 -or $component[0].repository -ne 'https://github.com/Christian-Bjornstad/MolStat.git' -or $component[0].commit -notmatch '^[0-9a-f]{40}$') { throw "Unexpected MolStat source declaration" }
+          git clone --filter=blob:none --no-checkout $component[0].repository molstat-source
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C molstat-source fetch --depth=1 origin $component[0].commit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C molstat-source checkout --detach $component[0].commit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((git -C molstat-source rev-parse HEAD) -ne $component[0].commit) { throw "MolStat commit mismatch" }
+      - name: Prepare isolated test environment
+        shell: pwsh
+        run: |
+          python -m venv "$env:RUNNER_TEMP/molstat-test"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$env:RUNNER_TEMP/molstat-test/Scripts" | Add-Content -LiteralPath $env:GITHUB_PATH
+      - name: Derive runtime test constraints
+        run: python scripts/write_test_constraints.py --output "$env:RUNNER_TEMP/molstat-test-constraints.txt"
+      - name: Install and test pinned MolStat source
+        shell: pwsh
+        env:
+          PIP_CONSTRAINT: ${{ runner.temp }}/molstat-test-constraints.txt
+        run: |
+          python -m pip install -e "./molstat-source[dev]"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location molstat-source
+          try {
+            python -m pytest -q
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+      - name: Build standalone offline MolStat test bundle
+        shell: pwsh
+        run: |
+          python -m pip wheel --no-deps ./molstat-source --wheel-dir molstat-wheel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wheel = @(Get-ChildItem -LiteralPath molstat-wheel -Filter "molstat-*.whl")
+          if ($wheel.Count -ne 1) { throw "Expected exactly one MolStat wheel" }
+          python -m pip download --only-binary=:all: -c release/requirements-py314.in --dest molstat-test-bundle/wheelhouse $wheel[0].FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/lock_molstat_test_bundle.py molstat-test-bundle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify fresh offline MolStat installation
+        shell: pwsh
+        run: |
+          python -m venv "$env:RUNNER_TEMP/molstat-smoke"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = Join-Path $env:RUNNER_TEMP "molstat-smoke/Scripts/python.exe"
+          & $python -m pip install --no-index --find-links molstat-test-bundle/wheelhouse --require-hashes -r molstat-test-bundle/requirements.lock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m molstat --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -c "import importlib.metadata as m; import molstat.cli; assert m.version('molstat') == '0.1.1'"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload MolStat-only test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MolStat-0.1.1-TEST-ONLY-${{ github.sha }}
+          path: molstat-test-bundle
+          if-no-files-found: error

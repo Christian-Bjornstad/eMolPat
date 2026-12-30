@@ -28,9 +28,9 @@ def create_inputs(root: Path) -> tuple[list[Path], list[Path]]:
         "emolpat-1.0.0-py3-none-any.whl",
         "hemafrag_diagnostics-1.2.1-py3-none-any.whl",
         "igh_merge-0.2.0-py3-none-any.whl",
-        "archer_prosess-0.2.0-py3-none-any.whl",
+        "archer_prosess-0.2.2-py3-none-any.whl",
         "mpn_tolkning-0.1.0-py3-none-any.whl",
-        "molstat-0.1.0-py3-none-any.whl",
+        "molstat-0.1.1-py3-none-any.whl",
         "molkey-0.2.0-py3-none-any.whl",
         "abl1_dragon-0.6.2-py3-none-any.whl",
         "solide-0.8.12rc3-py3-none-any.whl",
@@ -47,7 +47,7 @@ def create_inputs(root: Path) -> tuple[list[Path], list[Path]]:
 def test_assembly_contains_atomic_verified_suite(tmp_path: Path) -> None:
     packages, dependencies = create_inputs(tmp_path)
 
-    root = assemble_release("1.4.4", tmp_path / "dist", packages, dependencies)
+    root = assemble_release("1.4.5", tmp_path / "dist", packages, dependencies)
 
     assert (root / "manifest.json").is_file()
     assert len(list((root / "packages").glob("*.whl"))) == 10
@@ -71,7 +71,7 @@ def test_assembly_contains_atomic_verified_suite(tmp_path: Path) -> None:
 def test_assembly_contains_only_verified_python_bootstraps(tmp_path: Path) -> None:
     packages, dependencies = create_inputs(tmp_path)
 
-    root = assemble_release("1.4.4", tmp_path / "dist", packages, dependencies)
+    root = assemble_release("1.4.5", tmp_path / "dist", packages, dependencies)
 
     expected = {"install_emolpat.py", "start_emolpat.py"}
     assert not list(root.glob("*.cmd"))
@@ -83,8 +83,8 @@ def test_assembly_contains_only_verified_python_bootstraps(tmp_path: Path) -> No
 def test_two_assemblies_have_identical_manifests(tmp_path: Path) -> None:
     packages, dependencies = create_inputs(tmp_path)
 
-    first = assemble_release("1.4.4", tmp_path / "one", packages, dependencies)
-    second = assemble_release("1.4.4", tmp_path / "two", packages, dependencies)
+    first = assemble_release("1.4.5", tmp_path / "one", packages, dependencies)
+    second = assemble_release("1.4.5", tmp_path / "two", packages, dependencies)
 
     assert (first / "manifest.json").read_bytes() == (
         second / "manifest.json"
@@ -122,7 +122,7 @@ def test_assembly_requires_exactly_the_ten_approved_distributions(
     )
 
     with pytest.raises(RuntimeError, match="exactly the ten approved"):
-        assemble_release("1.4.4", tmp_path / "dist", packages, dependencies)
+        assemble_release("1.4.5", tmp_path / "dist", packages, dependencies)
 
 
 def test_assembly_rejects_wrong_component_version(tmp_path: Path) -> None:
@@ -132,7 +132,7 @@ def test_assembly_rejects_wrong_component_version(tmp_path: Path) -> None:
     )
 
     with pytest.raises(RuntimeError, match="component wheel version"):
-        assemble_release("1.4.4", tmp_path / "dist", packages, dependencies)
+        assemble_release("1.4.5", tmp_path / "dist", packages, dependencies)
 
 
 def test_dependency_download_targets_cpython_314_windows(
@@ -227,9 +227,9 @@ def test_build_suite_passes_target_to_download_and_assembly(
             "emolpat-0.1.0-py3-none-any.whl",
             "hemafrag_diagnostics-1.2.1-py3-none-any.whl",
             "igh_merge-0.2.0-py3-none-any.whl",
-            "archer_prosess-0.2.0-py3-none-any.whl",
+            "archer_prosess-0.2.2-py3-none-any.whl",
             "mpn_tolkning-0.1.0-py3-none-any.whl",
-            "molstat-0.1.0-py3-none-any.whl",
+            "molstat-0.1.1-py3-none-any.whl",
             "molkey-0.2.0-py3-none-any.whl",
             "abl1_dragon-0.6.2-py3-none-any.whl",
         "solide-0.8.12rc3-py3-none-any.whl",
@@ -313,3 +313,38 @@ def test_build_suite_rejects_version_before_building_components(
             tmp_path / "dist",
             tmp_path / "components",
         )
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_prepare_hemafrag_applies_patch_with_checkout_line_endings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, newline: bytes,
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "example.txt").write_bytes(b"old\n")
+    for arguments in (
+        ("init",),
+        ("-c", "core.autocrlf=false", "add", "example.txt"),
+        ("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Base"),
+        ("config", "core.autocrlf", "true"),
+    ):
+        subprocess.run(("git", *arguments), cwd=source, check=True, capture_output=True)
+    patch = tmp_path / "release" / "patches" / "hemafrag-flt3-excel.patch"
+    patch.parent.mkdir(parents=True)
+    patch.write_bytes(newline.join((
+        b"diff --git a/example.txt b/example.txt",
+        b"--- a/example.txt",
+        b"+++ b/example.txt",
+        b"@@ -1 +1 @@",
+        b"-old",
+        b"+new",
+        b"",
+    )))
+    monkeypatch.setattr(builder, "PROJECT_ROOT", tmp_path)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+
+    prepared = builder._prepare_hemafrag_source(source, staging)
+
+    assert (prepared / "example.txt").read_bytes() == b"new\n"
+    assert (source / "example.txt").read_bytes() == b"old\n"

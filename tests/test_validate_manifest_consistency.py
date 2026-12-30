@@ -2,7 +2,7 @@ from scripts.validate_manifest_consistency import validate_manifest_consistency
 
 
 def test_validator_accepts_exact_bundled_suite_version() -> None:
-    assert validate_manifest_consistency("1.4.4")
+    assert validate_manifest_consistency("1.4.5")
 
 
 def test_validator_rejects_release_name_mismatch(capsys) -> None:

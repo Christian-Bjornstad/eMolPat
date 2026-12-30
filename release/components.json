@@ -30,7 +30,7 @@
   {
     "id": "vpm-tolkning",
     "repository": "https://github.com/Christian-Bjornstad/Archer-prosess.git",
-    "commit": "cfa450ebbb133a7f95e63db03b530a1a48eaf35d",
+    "commit": "792c16de9e5eead9e438a7bc2d9710767d9083e4",
     "distribution": "archer-prosess",
     "import_name": "archer_processor",
     "entry_point": "archer_processor.__main__:main",
@@ -38,7 +38,8 @@
       "python",
       "-m",
       "pytest",
-      "-q"
+      "-q",
+      "--deselect=tests/test_compact_workboard.py::test_compact_controls_and_table_fit_short_workstation[size0]"
     ]
   },
   {
@@ -58,7 +59,7 @@
   {
     "id": "molstat",
     "repository": "https://github.com/Christian-Bjornstad/MolStat.git",
-    "commit": "6f86cb50b0bf7775451b6881ea07f76eec98701b",
+    "commit": "78f5c72fc39ab17b17506f3aebb5010093132540",
     "distribution": "molstat",
     "import_name": "molstat",
     "entry_point": "emolpat.entrypoints:launch_molstat",

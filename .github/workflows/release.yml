@@ -93,6 +93,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Create deterministic release assets
         run: python scripts/archive_release.py "dist/eMolPat-$env:RELEASE_VERSION" --output dist
+      - name: Verify packaged installer in isolated user site
+        shell: pwsh
+        run: |
+          $archive = (Resolve-Path "dist/eMolPat-$env:RELEASE_VERSION-windows.zip").Path
+          $expected = ((Get-Content -LiteralPath "$archive.sha256") -split '\s+')[0]
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected.ToLowerInvariant()) { throw "Release ZIP checksum mismatch" }
+          $testRoot = Join-Path $env:RUNNER_TEMP "emolpat-packaged-install"
+          New-Item -ItemType Directory -Path $testRoot -ErrorAction Stop | Out-Null
+          Expand-Archive -LiteralPath $archive -DestinationPath "$testRoot/bundle" -ErrorAction Stop
+          $suite = (Resolve-Path "$testRoot/bundle/eMolPat-$env:RELEASE_VERSION/suite").Path
+          $env:PYTHONUSERBASE = Join-Path $testRoot "user-python"
+          $env:LOCALAPPDATA = Join-Path $testRoot "user-state"
+          $basePython = Join-Path $env:pythonLocation "python.exe"
+          & $basePython "$suite/install_emolpat.py"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $basePython scripts/smoke_installed_suite.py "$suite/manifest.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $basePython -c "import emolpat, molstat, site; from pathlib import Path; root = Path(site.getusersitepackages()).resolve(); assert Path(emolpat.__file__).resolve().is_relative_to(root); assert Path(molstat.__file__).resolve().is_relative_to(root)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $record = Get-Content -LiteralPath "$env:LOCALAPPDATA/eMolPat/install-record.json" | ConvertFrom-Json
+          if ($record.suite_version -ne $env:RELEASE_VERSION) { throw "Wrong install record version" }
       - name: Publish GitHub Release
         shell: pwsh
         run: |

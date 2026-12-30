@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "suite_version": "1.4.4",
+  "suite_version": "1.4.5",
   "python_requires": ">=3.14,<3.15",
   "modules": [
     {
@@ -31,7 +31,7 @@
       "id": "vpm-tolkning",
       "name": "VPM / HTS Tolkning",
       "distribution": "archer-prosess",
-      "version": "0.2.0",
+      "version": "0.2.2",
       "import_name": "archer_processor",
       "entry_point": "archer_processor.__main__:main",
       "icon": "icons/vpm-tolkning.png",
@@ -55,7 +55,7 @@
       "id": "molstat",
       "name": "MolStat",
       "distribution": "molstat",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "import_name": "molstat",
       "entry_point": "emolpat.entrypoints:launch_molstat",
       "icon": "icons/molstat.png",
