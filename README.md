@@ -108,7 +108,7 @@ flowchart LR
 An approved release contains:
 
 ```text
-eMolPat-1.4.4/
+eMolPat-1.4.5/
 ├── Installer eMolPat.cmd
 ├── Start eMolPat.cmd
 └── suite/                     Protected, verified offline payload
@@ -204,11 +204,11 @@ Build and verify the atomic Windows release:
 
 ```powershell
 py -3.12 scripts\build_suite.py `
-  --version 1.4.4 `
+  --version 1.4.5 `
   --output dist `
   --component-root C:\path\to\eMolPat-components
 
-py -3.12 scripts\verify_suite.py dist\eMolPat-1.4.4
+py -3.12 scripts\verify_suite.py dist\eMolPat-1.4.5
 ```
 
 The build requires clean component trees at the exact commits in [`release/components.json`](release/components.json). It produces ten normalized package wheels, collects the checked-in hash-locked Windows dependency set, validates every transitive requirement, requested extra, target Python constraint, and wheel ABI, and writes a sorted cryptographic manifest.
