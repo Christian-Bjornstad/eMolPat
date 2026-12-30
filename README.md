@@ -244,5 +244,5 @@ eMolPat/
 
 ## Release status
 
-Version 1.4.4 updates Solide, HemaFrag, IGH Merge and Archer-prosess. Managed-workstation installation through Ivanti/Python FELLES and the laboratory release checklist are the operational acceptance steps.
+Version 1.4.4 updates Solide, HemaFrag, IGH Merge and Archer-prosess. Managed-workstation installation through Ivanti/Python FELLES and the laboratory release checklist are the operational acceptance steps.  
 Version 1.4.5 updates MolStat, adds isolated TEST launchers, and improves release build validation.
