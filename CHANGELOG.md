@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.4.5] - 2026-12-30
+
+- Update MolStat to 0.1.1 with daily FLOW sample counts, historical data support and improved handling of empty LVMS reports.
+- Add isolated TEST launchers for testing without affecting the installed production environment.
+- Improve release build validation and offline installation checks.
+
 ## [1.4.4] - 2026-12-14
 
 - Update Solide, HemaFrag, IGH Merge and Archer-prosess from their current `main` branches.
