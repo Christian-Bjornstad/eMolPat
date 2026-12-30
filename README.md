@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="eMolPat suite 1.4.4" src="https://img.shields.io/badge/eMolPat-Suite%201.4.4-0c6669">
+  <img alt="eMolPat suite 1.4.5" src="https://img.shields.io/badge/eMolPat-Suite%201.4.5-0c6669">
   <img alt="Portal Python 3.12 through 3.15" src="https://img.shields.io/badge/Portal_Python-3.12%E2%80%933.15-3776AB?logo=python&amp;logoColor=white">
   <img alt="PyQt6 desktop portal" src="https://img.shields.io/badge/Desktop-PyQt6-41CD52?logo=qt&amp;logoColor=white">
   <img alt="Windows workstation" src="https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows&amp;logoColor=white">
@@ -238,9 +238,11 @@ eMolPat/
 - [Install through Python FELLES](docs/operations/python-felles.md)
 - [Repair the complete suite](docs/operations/repair.md)
 - [Managed-workstation release checklist](docs/validation/release-checklist.md)
+- [Isolated TEST environment](docs/TESTMILJO.md)
 - [eMolPat 1.4.4 release notes](docs/releases/1.4.4.md)
 - [eMolPat 1.4.3 release notes](docs/releases/1.4.3.md)
 
 ## Release status
 
 Version 1.4.4 updates Solide, HemaFrag, IGH Merge and Archer-prosess. Managed-workstation installation through Ivanti/Python FELLES and the laboratory release checklist are the operational acceptance steps.
+Version 1.4.5 updates MolStat, adds isolated TEST launchers, and improves release build validation.
